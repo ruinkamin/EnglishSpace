@@ -1,0 +1,1312 @@
+"use client";
+
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useState, type FormEvent } from "react";
+import type { ActionResult } from "@/app/actions/auth";
+import { useI18n } from "@/components/locale-provider";
+import { translateActionText } from "@/lib/i18n/action-text";
+import { formatCurrency, formatDate as formatLocaleDate, formatNumber } from "@/lib/i18n/format";
+import { translate } from "@/lib/i18n/messages";
+import { translateStaticText, translateStatus } from "@/lib/i18n/static-text";
+import { analyzeLessonTranscriptAction, checkHomeworkWithAIAction } from "@/app/actions/ai";
+import { GoogleCalendarSettings } from "@/components/google-calendar-settings";
+import type { GoogleCalendarConnection } from "@/lib/google-calendar";
+import {
+  addVocabularyAction,
+  assignLibraryItemAction,
+  createBlockedPeriodAction,
+  createBookingAction,
+  deleteStudentAction,
+  createHomeworkAction,
+  createLessonAction,
+  createMonthlyReportAction,
+  createPaymentAction,
+  createPrivateNoteAction,
+  createStudentAction,
+  issueStudentInviteAction,
+  markAttendanceAction,
+  markNotificationReadAction,
+  publishMonthlyReportAction,
+  requestLessonCancellationAction,
+  rescheduleLessonAction,
+  reviewCancellationRequestAction,
+  reviewBookingAction,
+  reviewHomeworkSubmissionAction,
+  reviewPaymentConfirmationAction,
+  saveAvailabilityAction,
+  saveWorkspaceSettingsAction,
+  setStudentAiEnabledAction,
+  sendMessageAction,
+  submitHomeworkAction,
+  submitPaymentConfirmationAction,
+  toggleVocabularyAction,
+  updateStudentStatusAction,
+  uploadLibraryFileAction,
+} from "@/app/actions/data";
+import type { WorkspaceRole } from "@/lib/workspace";
+
+export type ModuleKey =
+  | "students"
+  | "calendar"
+  | "lessons"
+  | "bookings"
+  | "homework"
+  | "vocabulary"
+  | "payments"
+  | "library"
+  | "reports"
+  | "messages"
+  | "notifications"
+  | "settings";
+
+type Row = Record<string, unknown>;
+type StudentOption = { id: string; full_name: string; status?: string };
+type FieldOption = { value: string; label: string };
+type Field = {
+  name: string;
+  label: string;
+  type?: "text" | "email" | "number" | "datetime-local" | "month" | "select" | "textarea" | "file" | "checkbox";
+  required?: boolean;
+  min?: number;
+  max?: number;
+  step?: number;
+  options?: FieldOption[];
+  accept?: string;
+  placeholder?: string;
+  defaultValue?: string;
+};
+type FormAction = (data: FormData) => Promise<ActionResult>;
+
+const headings: Record<ModuleKey, { title: string; eyebrow: string; description: string }> = {
+  students: { title: "module.students.title", eyebrow: "module.students.eyebrow", description: "module.students.description" },
+  calendar: { title: "module.calendar.title", eyebrow: "module.calendar.eyebrow", description: "module.calendar.description" },
+  lessons: { title: "module.lessons.title", eyebrow: "module.lessons.eyebrow", description: "module.lessons.description" },
+  bookings: { title: "module.bookings.title", eyebrow: "module.bookings.eyebrow", description: "module.bookings.description" },
+  homework: { title: "module.homework.title", eyebrow: "module.homework.eyebrow", description: "module.homework.description" },
+  vocabulary: { title: "module.vocabulary.title", eyebrow: "module.vocabulary.eyebrow", description: "module.vocabulary.description" },
+  payments: { title: "module.payments.title", eyebrow: "module.payments.eyebrow", description: "module.payments.description" },
+  library: { title: "module.library.title", eyebrow: "module.library.eyebrow", description: "module.library.description" },
+  reports: { title: "module.reports.title", eyebrow: "module.reports.eyebrow", description: "module.reports.description" },
+  messages: { title: "module.messages.title", eyebrow: "module.messages.eyebrow", description: "module.messages.description" },
+  notifications: { title: "module.notifications.title", eyebrow: "module.notifications.eyebrow", description: "module.notifications.description" },
+  settings: { title: "module.settings.title", eyebrow: "module.settings.eyebrow", description: "module.settings.description" },
+};
+
+const levelOptions: FieldOption[] = [
+  { value: "Pre-A1", label: "Pre-A1" },
+  { value: "A1", label: "A1" },
+  { value: "A2", label: "A2" },
+  { value: "B1", label: "B1" },
+  { value: "B2", label: "B2" },
+  { value: "C1", label: "C1" },
+  { value: "C2", label: "C2" },
+];
+
+const weekdayOptions: FieldOption[] = [
+  { value: "1", label: "weekday.monday" },
+  { value: "2", label: "weekday.tuesday" },
+  { value: "3", label: "weekday.wednesday" },
+  { value: "4", label: "weekday.thursday" },
+  { value: "5", label: "weekday.friday" },
+  { value: "6", label: "weekday.saturday" },
+  { value: "0", label: "weekday.sunday" },
+];
+
+const attendanceOptions: FieldOption[] = [
+  { value: "attended", label: "status.attended" },
+  { value: "missed", label: "status.missed" },
+  { value: "absent", label: "status.absent" },
+  { value: "cancelled_in_advance", label: "status.cancelled_in_advance" },
+  { value: "rescheduled", label: "status.rescheduled" },
+];
+
+function value(row: Row, key: string): string {
+  const found = row[key];
+  if (typeof found === "string" || typeof found === "number") {
+    return String(found);
+  }
+  if (typeof found === "boolean") {
+    return found ? "Да" : "Нет";
+  }
+  return "";
+}
+
+function dateTimeInputValue(raw: string) {
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+function formatDateForLocale(raw: string, locale: ReturnType<typeof useI18n>["locale"], withTime = true) {
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) {
+    return raw || "—";
+  }
+  return formatLocaleDate(locale, date, withTime
+    ? { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }
+    : { day: "numeric", month: "long", year: "numeric" });
+}
+
+function useLocalizedText() {
+  const { locale, t } = useI18n();
+  return {
+    locale,
+    t,
+    tx: (text: string) => translateStaticText(locale, text),
+    date: (raw: string, withTime = true) => formatDateForLocale(raw, locale, withTime),
+  };
+}
+
+function studentOptions(students: StudentOption[]): FieldOption[] {
+  return students.filter((student) => student.status !== "archived")
+    .map((student) => ({ value: student.id, label: student.full_name }));
+}
+
+function FormFields({
+  fields,
+  students,
+}: {
+  fields: Field[];
+  students: StudentOption[];
+}) {
+  const { t, tx } = useLocalizedText();
+  return (
+    <>
+      {fields.map((field) => {
+        const options = field.name === "student_id" ? studentOptions(students) : field.options ?? [];
+        return (
+          <label className="module-field" key={field.name}>
+            {t(field.label) === field.label ? tx(field.label) : t(field.label)}
+            {field.type === "textarea" ? (
+              <textarea name={field.name} required={field.required} maxLength={10000} placeholder={field.placeholder} />
+            ) : field.type === "checkbox" ? (
+              <input
+                name={field.name}
+                type="checkbox"
+                value="true"
+                defaultChecked={field.defaultValue === "true"}
+              />
+            ) : field.type === "select" || field.name === "student_id" ? (
+              <select name={field.name} required={field.required} defaultValue={field.defaultValue}>
+                <option value="">{t("form.selectPlaceholder")}</option>
+                {options.map((option) => <option value={option.value} key={option.value}>{t(option.label) === option.label ? tx(option.label) : t(option.label)}</option>)}
+              </select>
+            ) : (
+              <input
+                name={field.name}
+                type={field.type ?? "text"}
+                required={field.required}
+                min={field.min}
+                max={field.max}
+                step={field.step}
+                accept={field.accept}
+                placeholder={field.placeholder}
+                defaultValue={field.defaultValue}
+              />
+            )}
+          </label>
+        );
+      })}
+    </>
+  );
+}
+
+function Feedback({ result }: { result: ActionResult | null }) {
+  const [copied, setCopied] = useState(false);
+  const { locale, t, tx } = useLocalizedText();
+  if (!result) {
+    return null;
+  }
+
+  if (!result.ok) {
+    return <p className="form-feedback error" role="status">{translateActionText(locale, result.error)}</p>;
+  }
+
+  const inviteUrl = result.data?.inviteUrl;
+  return (
+    <div className="form-feedback success" role="status">
+      {result.message && translateActionText(locale, result.message)}
+      {result.warning && (
+        <p className="form-feedback warning" role="status">
+          {t(result.warning) === result.warning
+            ? translateActionText(locale, result.warning)
+            : t(result.warning)}
+        </p>
+      )}
+      {inviteUrl && (
+        <div className="invite-link">
+          <a href={inviteUrl} target="_blank" rel="noreferrer">{inviteUrl}</a>
+          <button type="button" className="text-button" onClick={async () => {
+            await navigator.clipboard.writeText(`${window.location.origin}${inviteUrl}`);
+            setCopied(true);
+          }}>{copied ? tx("Скопировано") : tx("Скопировать ссылку")}</button>
+        </div>
+      )}
+      {result.data?.review && <pre className="ai-review-result">{result.data.review}</pre>}
+    </div>
+  );
+}
+
+function DataForm({
+  fields,
+  students,
+  action,
+  buttonLabel,
+  className = "",
+  hiddenFields = {},
+  initialValues = {},
+}: {
+  fields: Field[];
+  students: StudentOption[];
+  action: FormAction;
+  buttonLabel: string;
+  className?: string;
+  hiddenFields?: Record<string, string>;
+  initialValues?: Record<string, string>;
+}) {
+  const router = useRouter();
+  const { t, tx } = useLocalizedText();
+  const [result, setResult] = useState<ActionResult | null>(null);
+  const [pending, setPending] = useState(false);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setPending(true);
+    setResult(null);
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    for (const key of ["starts_at", "ends_at", "due_at"]) {
+      const current = data.get(key);
+      if (typeof current === "string" && current) {
+        const date = new Date(current);
+        if (!Number.isNaN(date.getTime())) {
+          data.set(key, date.toISOString());
+        }
+      }
+    }
+    const actionResult = await action(data);
+    setResult(actionResult);
+    setPending(false);
+    if (actionResult.ok) {
+      form.reset();
+      router.refresh();
+    }
+  }
+
+  return (
+    <form className={`module-form ${className}`} onSubmit={submit}>
+      {Object.entries(hiddenFields).map(([name, item]) => <input type="hidden" name={name} value={item} key={name} />)}
+      <FormFields
+        fields={fields.map((field) => ({ ...field, defaultValue: field.defaultValue ?? initialValues[field.name] }))}
+        students={students}
+      />
+      <button className="primary-button compact-button" disabled={pending}>
+        {pending ? t("form.saving") : t(buttonLabel) === buttonLabel ? tx(buttonLabel) : t(buttonLabel)}
+      </button>
+      <Feedback result={result} />
+    </form>
+  );
+}
+
+function ActionButton({
+  label,
+  action,
+  data,
+  confirmMessage,
+  secondary = false,
+}: {
+  label: string;
+  action: FormAction;
+  data: Record<string, string>;
+  confirmMessage?: string;
+  secondary?: boolean;
+}) {
+  const router = useRouter();
+  const { t, tx } = useLocalizedText();
+  const [result, setResult] = useState<ActionResult | null>(null);
+  const [pending, setPending] = useState(false);
+
+  async function run() {
+    const localizedConfirm = confirmMessage
+      ? t(confirmMessage) === confirmMessage ? tx(confirmMessage) : t(confirmMessage)
+      : "";
+    if (confirmMessage && !window.confirm(localizedConfirm)) {
+      return;
+    }
+    setPending(true);
+    const formData = new FormData();
+    Object.entries(data).forEach(([key, item]) => formData.set(key, item));
+    const actionResult = await action(formData);
+    setResult(actionResult);
+    setPending(false);
+    if (actionResult.ok) {
+      router.refresh();
+    }
+  }
+
+  return (
+    <div className="action-button-wrap">
+      <button type="button" className={secondary ? "secondary-button compact-button" : "primary-button compact-button"} onClick={run} disabled={pending}>
+        {pending ? t("common.loading") : t(label) === label ? tx(label) : t(label)}
+      </button>
+      <Feedback result={result} />
+    </div>
+  );
+}
+
+function InviteButton({ studentId }: { studentId: string }) {
+  const { t, tx } = useLocalizedText();
+  const [result, setResult] = useState<ActionResult | null>(null);
+  const [pending, setPending] = useState(false);
+
+  return (
+    <div className="action-button-wrap">
+      <button
+        type="button"
+        className="text-button"
+        disabled={pending}
+        onClick={async () => {
+          setPending(true);
+          setResult(await issueStudentInviteAction(studentId));
+          setPending(false);
+        }}
+      >
+        {pending ? t("form.creatingInvite") : tx("Пригласить")}
+      </button>
+      <Feedback result={result} />
+    </div>
+  );
+}
+
+function StatusTag({ text }: { text: string }) {
+  const { locale } = useI18n();
+  const isPositive = ["active", "confirmed", "published", "reviewed", "attended"].includes(text);
+  const isMuted = ["archived", "cancelled", "rejected"].includes(text);
+  return <span className={`status-tag${isPositive ? " positive" : isMuted ? " muted" : ""}`}>{translateStatus(locale, text)}</span>;
+}
+
+function SectionHeader({ section }: { section: ModuleKey }) {
+  const { t } = useI18n();
+  const heading = headings[section];
+  return (
+    <header className="dashboard-heading">
+      <div>
+        <p className="eyebrow">{t(heading.eyebrow)}</p>
+        <h1>{t(heading.title)}</h1>
+        <p className="description">{t(heading.description)}</p>
+      </div>
+    </header>
+  );
+}
+
+export function ModulePage({
+  section,
+  role,
+  records,
+  students,
+  settings,
+  availability,
+  blockedPeriods = [],
+  attendanceRecords = [],
+  aiReports = [],
+  googleConnection = null,
+  googleStatus,
+}: {
+  section: ModuleKey;
+  role: WorkspaceRole;
+  records: Row[];
+  students: StudentOption[];
+  settings?: Row | null;
+  availability?: Row[];
+  blockedPeriods?: Row[];
+  attendanceRecords?: Row[];
+  aiReports?: Row[];
+  googleConnection?: GoogleCalendarConnection | null;
+  googleStatus?: string;
+}) {
+  return (
+    <div className="module-page">
+      <SectionHeader section={section} />
+      {section === "students" && role === "tutor" && <StudentsModule records={records} />}
+      {section === "calendar" && <CalendarModule role={role} records={records} students={students} availability={availability ?? []} blockedPeriods={blockedPeriods} />}
+      {section === "lessons" && <LessonsModule role={role} records={records} attendanceRecords={attendanceRecords} aiReports={aiReports} />}
+      {section === "bookings" && <BookingsModule role={role} records={records} />}
+      {section === "homework" && <HomeworkModule role={role} records={records} students={students} />}
+      {section === "vocabulary" && <VocabularyModule role={role} records={records} students={students} />}
+      {section === "payments" && <PaymentsModule role={role} records={records} students={students} />}
+      {section === "library" && <LibraryModule role={role} records={records} students={students} />}
+      {section === "reports" && <ReportsModule role={role} records={records} students={students} />}
+      {section === "messages" && <MessagesModule records={records} students={students} role={role} />}
+      {section === "notifications" && <NotificationsModule records={records} />}
+      {section === "settings" && role === "tutor" && (
+        <SettingsModule
+          settings={settings ?? null}
+          availability={availability ?? []}
+          googleConnection={googleConnection}
+          googleStatus={googleStatus}
+        />
+      )}
+    </div>
+  );
+}
+
+function StudentsModule({ records }: { records: Row[] }) {
+  const { t, date } = useLocalizedText();
+  return (
+    <div className="module-layout">
+      <section className="panel module-main">
+        <div className="panel-heading"><div><h2>{t("student.panelTitle")}</h2><p>{t("student.panelDescription")}</p></div></div>
+        {records.length ? (
+          <div className="record-list">
+            {records.map((student) => {
+              const status = value(student, "status");
+              return (
+                <article className="record-card" key={value(student, "id")}>
+                  <span className="avatar">{value(student, "full_name").split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</span>
+                  <div className="record-main">
+                    <strong>{value(student, "full_name")}</strong>
+                    <small>{value(student, "email") || t("student.emailMissing")} · {value(student, "english_level")}</small>
+                    <small>{t("student.code", { code: value(student, "student_code") })}</small>
+                    <small>{value(student, "ai_enabled") === "Да" ? t("student.aiAllowed") : t("student.aiDisabled")}</small>
+                  </div>
+                  <StatusTag text={status} />
+                  <div className="record-actions">
+                    {!value(student, "auth_user_id") && status === "active" && <InviteButton studentId={value(student, "id")} />}
+                    {status === "archived" ? (
+                      <ActionButton label="student.restore" action={async (data) => updateStudentStatusAction(valueRecord(data, "student_id"), "active")} data={{ student_id: value(student, "id") }} secondary />
+                    ) : (
+                      <ActionButton label="student.archive" action={async (data) => updateStudentStatusAction(valueRecord(data, "student_id"), "archived")} data={{ student_id: value(student, "id") }} secondary />
+                    )}
+                    <ActionButton
+                      label="student.delete"
+                      action={async (data) => deleteStudentAction(valueRecord(data, "student_id"))}
+                      data={{ student_id: value(student, "id") }}
+                      confirmMessage="student.deleteConfirm"
+                      secondary
+                    />
+                    <ActionButton
+                      label={value(student, "ai_enabled") === "Да" ? "student.disableAI" : "student.enableAI"}
+                      action={async (data) => setStudentAiEnabledAction(
+                        valueRecord(data, "student_id"),
+                        valueRecord(data, "ai_enabled") === "true",
+                      )}
+                      data={{
+                        student_id: value(student, "id"),
+                        ai_enabled: value(student, "ai_enabled") === "Да" ? "false" : "true",
+                      }}
+                      secondary
+                    />
+                  </div>
+                  <details className="private-note-editor">
+                    <summary>{t("student.privateNote")}</summary>
+                    <div className="private-note-list">
+                      {Array.isArray(student.private_notes) && student.private_notes.map((note) => {
+                        const item = note as Row;
+                        return <p key={value(item, "id")}>{value(item, "body")}<small>{date(value(item, "created_at"))}</small></p>;
+                      })}
+                    </div>
+                    <DataForm
+                      action={createPrivateNoteAction}
+                      students={[]}
+                      hiddenFields={{ student_id: value(student, "id") }}
+                      buttonLabel="student.saveNote"
+                      fields={[{ name: "body", label: "student.noteLabel", type: "textarea", required: true }]}
+                    />
+                  </details>
+                </article>
+              );
+            })}
+          </div>
+        ) : <EmptyState title="student.empty" description="student.emptyHint" />}
+      </section>
+      <section className="panel module-aside">
+        <h2>{t("student.new")}</h2>
+        <DataForm
+          action={createStudentAction}
+          students={[]}
+          buttonLabel="student.add"
+          fields={[
+            { name: "full_name", label: "field.name", required: true },
+            { name: "email", label: "field.email", type: "email" },
+            { name: "english_level", label: "field.level", type: "select", required: true, options: levelOptions },
+            { name: "learning_goals", label: "field.learningGoals", type: "textarea" },
+          ]}
+        />
+      </section>
+    </div>
+  );
+}
+
+function valueRecord(data: FormData, key: string) {
+  const item = data.get(key);
+  return typeof item === "string" ? item : "";
+}
+
+function CalendarModule({
+  role,
+  records,
+  students,
+  availability,
+  blockedPeriods,
+}: {
+  role: WorkspaceRole;
+  records: Row[];
+  students: StudentOption[];
+  availability: Row[];
+  blockedPeriods: Row[];
+}) {
+  const { t, date } = useLocalizedText();
+  return (
+    <>
+      {role === "tutor" && (
+        <section className="panel calendar-module-panel">
+          <div className="panel-heading">
+            <div>
+              <h2>{t("calendar.googleTitle")}</h2>
+              <p>{t("calendar.privacy")}</p>
+            </div>
+            <Link className="secondary-button compact-button" href="/dashboard/settings">
+              {t("nav.settings")}
+            </Link>
+          </div>
+        </section>
+      )}
+      <div className="module-layout calendar-bottom-layout">
+        <section className="panel module-main">
+          <div className="panel-heading"><div><h2>{t(role === "tutor" ? "calendar.lessons" : "calendar.myLessons")}</h2><p>{t("calendar.recordsDescription")}</p></div></div>
+          {records.length ? <LessonRecords records={records} showAttendance={role === "tutor"} /> : <EmptyState title="calendar.noLessons" description="calendar.noLessonsHint" />}
+          {role === "student" && availability.length > 0 && (
+            <div className="availability-list">
+              <strong>{t("calendar.teacherAvailability")}</strong>
+              {availability.map((item) => {
+                const weekday = weekdayOptions.find((option) => option.value === value(item, "weekday"))?.label ?? value(item, "weekday");
+                return <span key={value(item, "id")}>{t(weekday)}: {value(item, "starts_at").slice(0, 5)}–{value(item, "ends_at").slice(0, 5)} · {t("common.minutes", { count: value(item, "lesson_minutes") })}</span>;
+              })}
+            </div>
+          )}
+        </section>
+        <section className="panel module-aside">
+          <h2>{t(role === "tutor" ? "calendar.addLesson" : "calendar.requestLesson")}</h2>
+          {role === "tutor" ? (
+            <DataForm action={createLessonAction} students={students} buttonLabel="calendar.saveLesson" fields={[
+              { name: "student_id", label: "field.student", required: true },
+              { name: "starts_at", label: "field.start", type: "datetime-local", required: true },
+              { name: "ends_at", label: "field.end", type: "datetime-local", required: true },
+              { name: "topic", label: "field.topic" },
+              { name: "meeting_url", label: "field.meetingUrl" },
+            ]} />
+          ) : (
+            <>
+              <p className="module-help">{t("calendar.studentHelp")}</p>
+              <DataForm action={createBookingAction} students={[]} buttonLabel="calendar.request" fields={[
+                { name: "starts_at", label: "field.dateTime", type: "datetime-local", required: true },
+                { name: "message", label: "field.comment", type: "textarea" },
+              ]} />
+            </>
+          )}
+          {role === "tutor" && (
+            <>
+              <h3 className="subsection-title">{t("calendar.blockTime")}</h3>
+              <p className="module-help">{t("calendar.blockHelp")}</p>
+              <DataForm action={createBlockedPeriodAction} students={[]} buttonLabel="calendar.addBlock" fields={[
+                { name: "starts_at", label: "field.start", type: "datetime-local", required: true },
+                { name: "ends_at", label: "field.end", type: "datetime-local", required: true },
+                { name: "reason", label: "field.reason" },
+              ]} />
+              {blockedPeriods.length > 0 && <div className="availability-list">{blockedPeriods.map((period) => <span key={value(period, "id")}>{date(value(period, "starts_at"))} – {date(value(period, "ends_at"))} · {value(period, "reason") || t("calendar.unavailable")}</span>)}</div>}
+            </>
+          )}
+        </section>
+      </div>
+    </>
+  );
+}
+
+function LessonsModule({
+  role,
+  records,
+  attendanceRecords,
+  aiReports,
+}: {
+  role: WorkspaceRole;
+  records: Row[];
+  attendanceRecords: Row[];
+  aiReports: Row[];
+}) {
+  const { t, date } = useLocalizedText();
+  return (
+    <>
+      {role === "student" && <AttendanceCalendar records={attendanceRecords} />}
+      <section className="panel">
+        <div className="panel-heading"><div><h2>{t(role === "tutor" ? "lesson.history" : "lesson.myLessons")}</h2><p>{t("lesson.attendanceHelp")}</p></div></div>
+        {records.length ? <LessonRecords records={records} showAttendance={role === "tutor"} /> : <EmptyState title="lesson.empty" description="lesson.emptyHint" />}
+        {role === "tutor" && records.length > 0 && (
+          <section className="ai-tool">
+            <h3>{t("lesson.transcriptAssistant")}</h3>
+            <p>{t("lesson.transcriptHelp")}</p>
+            <DataForm
+              action={analyzeLessonTranscriptAction}
+              students={[]}
+              buttonLabel="lesson.prepareAnalysis"
+              fields={[
+                {
+                  name: "lesson_id",
+                  label: "field.lesson",
+                  type: "select",
+                  required: true,
+                  options: records.map((lesson) => ({
+                    value: value(lesson, "id"),
+                    label: `${date(value(lesson, "starts_at"))} · ${value(lesson, "topic") || t("common.englishLesson")}`,
+                  })),
+                },
+                { name: "transcript", label: "field.transcript", type: "textarea", required: true },
+              ]}
+            />
+          </section>
+        )}
+      </section>
+      {role === "tutor" && aiReports.length > 0 && (
+        <section className="panel">
+          <div className="panel-heading"><div><h2>{t("lesson.privateAIDrafts")}</h2><p>{t("lesson.privateDraftsHelp")}</p></div></div>
+          <div className="record-list">
+            {aiReports.map((report) => {
+              const content = report.content as Record<string, unknown> | null;
+              return (
+                <article className="ai-report-card" key={value(report, "id")}>
+                  <strong>{t(value(report, "report_type") === "homework_check" ? "lesson.aiHomeworkCheck" : "lesson.aiAnalysis")} · {date(value(report, "created_at"))}</strong>
+                  <pre>{typeof content?.review === "string" ? content.review : t("lesson.noDraftText")}</pre>
+                </article>
+              );
+            })}
+          </div>
+        </section>
+      )}
+    </>
+  );
+}
+
+function LessonRecords({ records, showAttendance }: { records: Row[]; showAttendance: boolean }) {
+  const { t, date } = useLocalizedText();
+  return (
+    <div className="record-list">
+      {records.map((lesson) => {
+        const student = lesson.students as { full_name?: string } | null;
+        const attendanceItems = Array.isArray(lesson.attendance)
+          ? lesson.attendance as { status?: string }[]
+          : [];
+        const attendance = attendanceItems[0] ?? lesson.attendance as { status?: string } | null;
+        return (
+          <article className="record-card lesson-record" key={value(lesson, "id")}>
+            <span className="lesson-indicator" />
+            <div className="record-main">
+              <strong>{value(lesson, "topic") || t("common.englishLesson")}</strong>
+              <small>{date(value(lesson, "starts_at"))} · {student?.full_name ?? t("lesson.myLesson")}</small>
+              {value(lesson, "meeting_url") && <a className="text-link" href={value(lesson, "meeting_url")} target="_blank" rel="noreferrer">{t("calendar.connect")}</a>}
+            </div>
+            <StatusTag text={attendance?.status ?? value(lesson, "status")} />
+            {showAttendance && value(lesson, "status") === "confirmed" && (
+              <DataForm
+                action={markAttendanceAction}
+                students={[]}
+                hiddenFields={{ lesson_id: value(lesson, "id") }}
+                buttonLabel="common.save"
+                className="inline-form"
+                fields={[
+                  { name: "status", label: "field.attendance", type: "select", required: true, options: attendanceOptions },
+                  { name: "note", label: "field.note" },
+                ]}
+              />
+            )}
+            {value(lesson, "status") === "confirmed" && (
+              <>
+                <ActionButton
+                  label={showAttendance ? "lesson.cancel" : "lesson.requestCancel"}
+                  action={requestLessonCancellationAction}
+                  data={{ lesson_id: value(lesson, "id") }}
+                  confirmMessage={showAttendance ? "lesson.confirmCancel" : "lesson.confirmRequestCancel"}
+                  secondary
+                />
+                {showAttendance && (
+                  <details className="reschedule-editor">
+                    <summary>{t("lesson.reschedule")}</summary>
+                    <DataForm
+                      action={rescheduleLessonAction}
+                      students={[]}
+                      hiddenFields={{ lesson_id: value(lesson, "id") }}
+                      buttonLabel="lesson.saveTime"
+                      fields={[
+                        { name: "starts_at", label: "field.newStart", type: "datetime-local", required: true, defaultValue: dateTimeInputValue(value(lesson, "starts_at")) },
+                        { name: "ends_at", label: "field.newEnd", type: "datetime-local", required: true, defaultValue: dateTimeInputValue(value(lesson, "ends_at")) },
+                      ]}
+                    />
+                  </details>
+                )}
+              </>
+            )}
+          </article>
+        );
+      })}
+    </div>
+  );
+}
+
+function BookingsModule({ role, records }: { role: WorkspaceRole; records: Row[] }) {
+  const { t, date } = useLocalizedText();
+  return (
+    <section className="panel">
+      <div className="panel-heading"><div><h2>{t(role === "tutor" ? "booking.incoming" : "booking.myRequests")}</h2><p>{t("booking.listHelp")}</p></div></div>
+      {records.length ? (
+        <div className="record-list">
+          {records.map((booking) => {
+            const student = booking.students as { full_name?: string } | null;
+            const isCancellation = value(booking, "record_type") === "cancellation";
+            return (
+              <article className="record-card" key={value(booking, "id")}>
+                <div className="record-main">
+                  <strong>{isCancellation ? t("booking.cancellationRequest") : date(value(booking, "starts_at"))}</strong>
+                  <small>{role === "tutor" ? student?.full_name ?? t("common.student") : t("booking.lessonRequest")}</small>
+                  {value(booking, "student_message") && <small>{value(booking, "student_message")}</small>}
+                  {value(booking, "reason") && <small>{t("booking.reason", { reason: value(booking, "reason") })}</small>}
+                </div>
+                <StatusTag text={value(booking, "status")} />
+                {role === "tutor" && value(booking, "status") === "pending" && (isCancellation ? (
+                  <div className="button-row">
+                    <ActionButton label="booking.approveCancellation" action={reviewCancellationRequestAction} data={{ request_id: value(booking, "id"), decision: "approved" }} />
+                    <ActionButton label="common.reject" action={reviewCancellationRequestAction} data={{ request_id: value(booking, "id"), decision: "rejected" }} secondary />
+                  </div>
+                ) : (
+                  <div className="button-row">
+                    <ActionButton label="common.confirm" action={reviewBookingAction} data={{ id: value(booking, "id"), decision: "approve" }} />
+                    <ActionButton label="common.reject" action={reviewBookingAction} data={{ id: value(booking, "id"), decision: "reject" }} secondary />
+                  </div>
+                ))}
+              </article>
+            );
+          })}
+        </div>
+      ) : <EmptyState title="booking.noRequests" description="booking.emptyHint" />}
+    </section>
+  );
+}
+
+function HomeworkModule({
+  role,
+  records,
+  students,
+}: {
+  role: WorkspaceRole;
+  records: Row[];
+  students: StudentOption[];
+}) {
+  const { t, date } = useLocalizedText();
+  return (
+    <div className="module-layout">
+      <section className="panel module-main">
+        <div className="panel-heading"><div><h2>{t(role === "tutor" ? "homework.assignmentsAndAnswers" : "homework.myAssignments")}</h2><p>{t("homework.statusHelp")}</p></div></div>
+        {records.length ? <div className="record-list">
+          {records.map((item) => {
+            const student = item.students as { full_name?: string } | null;
+            const nestedHomework = item.homework as { title?: string } | null;
+            const title = value(item, "title") || nestedHomework?.title || t("homework.titleFallback");
+            return (
+              <article className="record-card record-card-stacked" key={value(item, "id")}>
+                <div className="record-main">
+                  <strong>{title}</strong>
+                  <small>{role === "tutor" ? student?.full_name ?? t("common.student") : t("homework.due", { date: date(value(item, "due_at"), false) })}</small>
+                  <p>{value(item, "instructions") || value(item, "answer_text")}</p>
+                  {value(item, "feedback") && <p className="feedback-note">{t("homework.tutorComment", { feedback: value(item, "feedback") })}</p>}
+                </div>
+                <StatusTag text={value(item, "status")} />
+                {role === "student" && ["assigned", "returned"].includes(value(item, "status")) && (
+                  <DataForm
+                    action={submitHomeworkAction}
+                    students={[]}
+                    hiddenFields={{ homework_id: value(item, "homework_id") || value(item, "id") }}
+                    buttonLabel="homework.submit"
+                    fields={[
+                      { name: "answer_text", label: "field.answer", type: "textarea", required: true },
+                    ]}
+                  />
+                )}
+                {role === "tutor" && value(item, "record_type") === "submission" && value(item, "answer_text") && value(item, "status") === "submitted" && (
+                  <DataForm
+                    action={reviewHomeworkSubmissionAction}
+                    students={[]}
+                    hiddenFields={{ submission_id: value(item, "submission_id") || value(item, "id") }}
+                    buttonLabel="homework.saveReview"
+                    fields={[
+                      { name: "feedback", label: "field.teacherFeedback", type: "textarea", required: true },
+                    ]}
+                  />
+                )}
+                {role === "tutor" && value(item, "record_type") === "submission" && (
+                  <section className="ai-tool homework-ai-tool">
+                    <h3>{t("homework.checkWithAI")}</h3>
+                    <p>{t("homework.aiHelp")}</p>
+                    <DataForm
+                      action={checkHomeworkWithAIAction}
+                      students={[]}
+                      hiddenFields={{ homework_id: value(item, "homework_id") }}
+                      initialValues={{ answer_text: value(item, "answer_text") }}
+                      buttonLabel="homework.prepareDraft"
+                      fields={[
+                        { name: "answer_text", label: "field.answer", type: "textarea" },
+                        { name: "answer_key", label: "field.answerKey", type: "textarea" },
+                        { name: "image", label: "field.answerImage", type: "file", accept: "image/*" },
+                      ]}
+                    />
+                  </section>
+                )}
+              </article>
+            );
+          })}
+        </div> : <EmptyState title="homework.noAssignments" description={role === "tutor" ? "homework.createHint" : "homework.newHint"} />}
+        {role === "tutor" && <section className="configuration-note">
+          <strong>{t("homework.aiSetupTitle")}</strong>
+          <p>{t("homework.aiSetupHelp")}</p>
+        </section>}
+      </section>
+      {role === "tutor" && (
+        <section className="panel module-aside">
+          <h2>{t("homework.new")}</h2>
+          <DataForm action={createHomeworkAction} students={students} buttonLabel="homework.assign" fields={[
+            { name: "student_id", label: "field.student", required: true },
+            { name: "title", label: "field.assignmentTitle", required: true },
+            { name: "instructions", label: "field.instructions", type: "textarea" },
+            { name: "due_at", label: "field.dueDate", type: "datetime-local" },
+          ]} />
+        </section>
+      )}
+    </div>
+  );
+}
+
+function VocabularyModule({
+  role,
+  records,
+  students,
+}: {
+  role: WorkspaceRole;
+  records: Row[];
+  students: StudentOption[];
+}) {
+  const { t } = useLocalizedText();
+  return (
+    <div className="module-layout">
+      <section className="panel module-main">
+        <div className="panel-heading"><div><h2>{t(role === "tutor" ? "vocabulary.studentDictionaries" : "vocabulary.myWords")}</h2><p>{t("vocabulary.help")}</p></div></div>
+        {records.length ? <div className="vocabulary-grid">
+          {records.map((word) => {
+            const student = word.students as { full_name?: string } | null;
+            return (
+              <article className="vocabulary-card" key={value(word, "id")}>
+                <div className="vocabulary-card-top"><strong>{value(word, "term")}</strong><StatusTag text={value(word, "learned") === "Да" ? "learned" : "review"} /></div>
+                <p>{value(word, "translation")}{value(word, "transcription") && <span> · {value(word, "transcription")}</span>}</p>
+                {value(word, "example") && <blockquote>{value(word, "example")}</blockquote>}
+                <footer>{role === "tutor" ? student?.full_name ?? t("common.student") : value(word, "category") || t("vocabulary.personal")}
+                  {role === "student" && <ActionButton label={value(word, "learned") === "Да" ? "vocabulary.review" : "vocabulary.know"} action={toggleVocabularyAction} data={{ id: value(word, "id"), learned: value(word, "learned") !== "Да" ? "true" : "false" }} secondary />}
+                </footer>
+              </article>
+            );
+          })}
+        </div> : <EmptyState title="vocabulary.empty" description="vocabulary.emptyHint" />}
+      </section>
+      {role === "tutor" && (
+        <section className="panel module-aside">
+          <h2>{t("vocabulary.addExpression")}</h2>
+          <DataForm action={addVocabularyAction} students={students} buttonLabel="vocabulary.add" fields={[
+            { name: "student_id", label: "field.student", required: true },
+            { name: "term", label: "field.term", required: true },
+            { name: "translation", label: "field.translation" },
+            { name: "transcription", label: "field.transcription" },
+            { name: "example", label: "field.example", type: "textarea" },
+            { name: "category", label: "field.category" },
+          ]} />
+          <p className="module-help">{t("vocabulary.aiNote")}</p>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function PaymentsModule({
+  role,
+  records,
+  students,
+}: {
+  role: WorkspaceRole;
+  records: Row[];
+  students: StudentOption[];
+}) {
+  const { locale, t, date } = useLocalizedText();
+  return (
+    <div className="module-layout">
+      <section className="panel module-main">
+        <div className="panel-heading"><div><h2>{t("payments.history")}</h2><p>{t("payments.help")}</p></div></div>
+        {records.length ? <div className="record-list">
+          {records.map((payment) => {
+            const student = payment.students as { full_name?: string } | null;
+            return (
+              <article className="record-card" key={value(payment, "id")}>
+                <PaymentIcon />
+                <div className="record-main">
+                  <strong>{formatCurrency(locale, Number(value(payment, "amount")), value(payment, "currency") || "RUB")}</strong>
+                  <small>{role === "tutor" ? student?.full_name ?? t("common.student") : date(value(payment, "created_at"), false)} · {value(payment, "description")}</small>
+                </div>
+                <StatusTag text={value(payment, "status")} />
+                {role === "tutor" && value(payment, "status") === "pending" && payment.record_type === "confirmation" && (
+                  <div className="button-row">
+                    <ActionButton label="common.confirm" action={reviewPaymentConfirmationAction} data={{ id: value(payment, "id"), decision: "confirmed" }} />
+                    <ActionButton label="common.reject" action={reviewPaymentConfirmationAction} data={{ id: value(payment, "id"), decision: "rejected" }} secondary />
+                  </div>
+                )}
+              </article>
+            );
+          })}
+        </div> : <EmptyState title="payments.empty" description="payments.emptyHint" />}
+      </section>
+      <section className="panel module-aside">
+        <h2>{t(role === "tutor" ? "payments.addPayment" : "payments.reportPayment")}</h2>
+        {role === "tutor" ? (
+          <DataForm action={createPaymentAction} students={students} buttonLabel="payments.savePayment" fields={[
+            { name: "student_id", label: "field.student", required: true },
+            { name: "amount", label: "field.amount", type: "number", min: 0.01, step: 0.01, required: true },
+            { name: "currency", label: "field.currency", placeholder: "RUB" },
+            { name: "description", label: "field.comment" },
+          ]} />
+        ) : (
+          <DataForm action={submitPaymentConfirmationAction} students={[]} buttonLabel="payments.submitConfirmation" fields={[
+            { name: "amount", label: "field.amount", type: "number", min: 0.01, step: 0.01, required: true },
+            { name: "details", label: "field.details", type: "textarea" },
+          ]} />
+        )}
+      </section>
+    </div>
+  );
+}
+
+function PaymentIcon() {
+  return (
+    <span className="record-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none">
+        <path d="M5 4.5h14v15l-2.3-1.6-2.35 1.6L12 17.9l-2.35 1.6-2.3-1.6L5 19.5v-15Z" />
+        <path d="M8.5 9h7M8.5 12.5h7" />
+      </svg>
+    </span>
+  );
+}
+
+function LibraryItemIcon({ folder }: { folder: boolean }) {
+  return (
+    <span className="record-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none">
+        {folder ? (
+          <path d="M3.75 7.5h6l1.8 2h8.7v8.25a1.5 1.5 0 0 1-1.5 1.5h-13.5a1.5 1.5 0 0 1-1.5-1.5V7.5Z" />
+        ) : (
+          <>
+            <path d="M7.5 3.75h6l4.75 4.75v11.75H7.5a1.5 1.5 0 0 1-1.5-1.5V5.25a1.5 1.5 0 0 1 1.5-1.5Z" />
+            <path d="M13.5 3.75V9h4.75M9 13h6M9 16.5h6" />
+          </>
+        )}
+      </svg>
+    </span>
+  );
+}
+
+function LibraryModule({
+  role,
+  records,
+  students,
+}: {
+  role: WorkspaceRole;
+  records: Row[];
+  students: StudentOption[];
+}) {
+  const { t } = useLocalizedText();
+  return (
+    <div className="module-layout">
+      <section className="panel module-main">
+        <div className="panel-heading"><div><h2>{t(role === "tutor" ? "library.workspace" : "library.forMe")}</h2><p>{t("library.storageHelp")}</p></div></div>
+        {records.length ? <div className="record-list">
+          {records.map((item) => {
+            const student = item.students as { full_name?: string } | null;
+            return (
+              <article className="record-card" key={value(item, "id")}>
+                <LibraryItemIcon folder={value(item, "item_type") === "folder"} />
+                <div className="record-main">
+                  <strong>{value(item, "title")}</strong>
+                  <small>{value(item, "mime_type") || t("library.folder")} {student ? `· ${student.full_name}` : ""}</small>
+                </div>
+                {value(item, "signed_url") && <a className="text-link" href={value(item, "signed_url")} target="_blank" rel="noreferrer">{t("library.openFile")}</a>}
+                {role === "tutor" && value(item, "item_type") === "file" && (
+                  <DataForm action={assignLibraryItemAction} students={students} buttonLabel="library.assign" className="inline-form" fields={[
+                    { name: "student_id", label: "field.student", required: true },
+                  ]} hiddenFields={{ item_id: value(item, "id") }} />
+                )}
+              </article>
+            );
+          })}
+        </div> : <EmptyState title="library.empty" description="library.emptyHint" />}
+      </section>
+      {role === "tutor" && (
+        <section className="panel module-aside">
+          <h2>{t("library.upload")}</h2>
+          <DataForm action={uploadLibraryFileAction} students={[]} buttonLabel="library.uploadButton" fields={[
+            { name: "title", label: "field.material" },
+            { name: "file", label: "field.file", type: "file", required: true, accept: ".pdf,.docx,.jpg,.jpeg,.png,.webp,.mp3,.m4a,.wav" },
+          ]} />
+          <p className="module-help">{t("library.fileHelp")}</p>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function ReportsModule({
+  role,
+  records,
+  students,
+}: {
+  role: WorkspaceRole;
+  records: Row[];
+  students: StudentOption[];
+}) {
+  const { t, date } = useLocalizedText();
+  return (
+    <div className="module-layout">
+      <section className="panel module-main">
+        <div className="panel-heading"><div><h2>{t(role === "tutor" ? "reports.progress" : "reports.myReports")}</h2><p>{t("reports.help")}</p></div></div>
+        {records.length ? <div className="record-list">
+          {records.map((report) => {
+            const student = report.students as { full_name?: string } | null;
+            return (
+              <article className="record-card record-card-stacked" key={value(report, "id")}>
+                <div className="record-main"><strong>{value(report, "title")}</strong><small>{student?.full_name ?? date(value(report, "report_month"), false)}</small><p>{value(report, "body")}</p></div>
+                <StatusTag text={value(report, "status")} />
+                {role === "tutor" && value(report, "status") === "draft" && <ActionButton label="reports.publish" action={async (data) => publishMonthlyReportAction(valueRecord(data, "report_id"))} data={{ report_id: value(report, "id") }} />}
+              </article>
+            );
+          })}
+        </div> : <EmptyState title="reports.empty" description={role === "tutor" ? "reports.tutorEmptyHint" : "reports.studentEmptyHint"} />}
+      </section>
+      {role === "tutor" && (
+        <section className="panel module-aside">
+          <h2>{t("reports.newDraft")}</h2>
+          <DataForm action={createMonthlyReportAction} students={students} buttonLabel="reports.saveDraft" fields={[
+            { name: "student_id", label: "field.student", required: true },
+            { name: "report_month", label: "field.reportMonth", type: "month", required: true },
+            { name: "title", label: "field.reportTitle", required: true },
+            { name: "body", label: "field.reportBody", type: "textarea", required: true },
+          ]} />
+        </section>
+      )}
+    </div>
+  );
+}
+
+function MessagesModule({
+  records,
+  students,
+  role,
+}: {
+  records: Row[];
+  students: StudentOption[];
+  role: WorkspaceRole;
+}) {
+  const { t, date } = useLocalizedText();
+  return (
+    <div className="module-layout">
+      <section className="panel module-main">
+        <div className="panel-heading"><div><h2>{t("module.messages.title")}</h2><p>{t("messages.private")}</p></div></div>
+        {records.length ? <div className="record-list">
+          {records.map((message) => (
+            <article className="message-card" key={value(message, "id")}>
+              <div><strong>{value(message, "subject") || t("messages.noSubject")}</strong><small>{date(value(message, "created_at"))} · {t(value(message, "sender_id") === value(message, "current_user_id") ? "messages.you" : "messages.participant")}</small></div>
+              <p>{value(message, "body")}</p>
+            </article>
+          ))}
+        </div> : <EmptyState title="messages.empty" description="messages.emptyHint" />}
+      </section>
+      <section className="panel module-aside">
+        <h2>{t("messages.new")}</h2>
+        <DataForm action={sendMessageAction} students={students} buttonLabel="common.send" fields={[
+          ...(role === "tutor" ? [{ name: "student_id", label: "field.student", required: true } as Field] : []),
+          { name: "subject", label: "field.subject" },
+          { name: "body", label: "field.message", type: "textarea", required: true },
+        ]} />
+        <p className="module-help">{t("messages.internalOnly")}</p>
+      </section>
+    </div>
+  );
+}
+
+function NotificationsModule({ records }: { records: Row[] }) {
+  const { t, locale, date } = useLocalizedText();
+  return (
+    <section className="panel">
+      <div className="panel-heading"><div><h2>{t("notifications.latest")}</h2><p>{t("notifications.help")}</p></div></div>
+      {records.length ? <div className="record-list">
+        {records.map((notification) => (
+          <article className={`notification-card${value(notification, "read_at") ? " is-read" : ""}`} key={value(notification, "id")}>
+            <span className="notification-dot" />
+            <div className="record-main">
+              <strong>{notificationText(locale, notification, "title")}</strong>
+              <p>{notificationText(locale, notification, "body")}</p>
+              <small>{date(value(notification, "created_at"))}</small>
+            </div>
+            {!value(notification, "read_at") && (
+              <ActionButton
+                label="notifications.markRead"
+                action={async () => markNotificationReadAction(value(notification, "id"))}
+                data={{}}
+                secondary
+              />
+            )}
+          </article>
+        ))}
+      </div> : <EmptyState title="notifications.empty" description="notifications.emptyHint" />}
+    </section>
+  );
+}
+
+function notificationText(locale: ReturnType<typeof useI18n>["locale"], row: Row, part: "title" | "body") {
+  const rawKey = value(row, "translation_key");
+  const key = rawKey && rawKey !== "notification.general"
+    ? `${rawKey}.${part}`
+    : part === "title" ? "notification.general" : "notification.general.body";
+  const rawParams = row.translation_params;
+  const params: Record<string, string | number> = {};
+  if (rawParams && typeof rawParams === "object" && !Array.isArray(rawParams)) {
+    for (const [name, param] of Object.entries(rawParams)) {
+      if (typeof param === "string" || typeof param === "number") {
+        params[name] = param;
+      }
+    }
+  }
+  if (typeof params.status === "string") {
+    params.status = translateStatus(locale, params.status);
+  }
+  const translated = translate(locale, key, params);
+  return translated === key ? translate(locale, "notification.general.body") : translated;
+}
+
+function SettingsModule({
+  settings,
+  availability,
+  googleConnection,
+  googleStatus,
+}: {
+  settings: Row | null;
+  availability: Row[];
+  googleConnection: GoogleCalendarConnection | null;
+  googleStatus?: string;
+}) {
+  const { locale, t } = useLocalizedText();
+  return (
+    <div className="settings-grid">
+      <section className="panel">
+        <h2>{t("settings.lessonTerms")}</h2>
+        <DataForm
+          action={saveWorkspaceSettingsAction}
+          students={[]}
+          buttonLabel="common.save"
+          initialValues={{
+            lesson_minutes: value(settings ?? {}, "lesson_minutes") || "60",
+            price_per_lesson: value(settings ?? {}, "price_per_lesson") || "0",
+            currency: value(settings ?? {}, "currency") || "RUB",
+            ai_enabled: value(settings ?? {}, "ai_enabled") === "Да" ? "true" : "false",
+          }}
+          fields={[
+            { name: "lesson_minutes", label: "field.duration", type: "number", min: 15, max: 240, required: true },
+            { name: "price_per_lesson", label: "field.price", type: "number", min: 0, step: 0.01, required: true },
+            { name: "currency", label: "field.currency", required: true },
+            { name: "ai_enabled", label: "field.allowAI", type: "checkbox" },
+          ]}
+        />
+        <div className="settings-current">{t("settings.current", {
+          minutes: formatNumber(locale, Number(value(settings ?? {}, "lesson_minutes") || "60")),
+          price: formatCurrency(
+            locale,
+            Number(value(settings ?? {}, "price_per_lesson") || "0"),
+            value(settings ?? {}, "currency") || "RUB",
+          ),
+        })}</div>
+      </section>
+      <section className="panel">
+        <h2>{t("settings.workingHours")}</h2>
+        <DataForm action={saveAvailabilityAction} students={[]} buttonLabel="settings.addAvailability" fields={[
+          { name: "weekday", label: "field.weekday", type: "select", required: true, options: weekdayOptions },
+          { name: "starts_at", label: "field.startTime", type: "text", required: true, placeholder: "09:00" },
+          { name: "ends_at", label: "field.endTime", type: "text", required: true, placeholder: "17:00" },
+          { name: "lesson_minutes", label: "field.duration", type: "number", min: 15, max: 240, required: true },
+        ]} />
+        {availability.length > 0 && <div className="availability-list">{availability.map((item) => {
+          const weekday = weekdayOptions.find((option) => option.value === value(item, "weekday"))?.label ?? value(item, "weekday");
+          return <span key={value(item, "id")}>{t(weekday)}: {value(item, "starts_at").slice(0, 5)}–{value(item, "ends_at").slice(0, 5)} · {t("common.minutes", { count: value(item, "lesson_minutes") })}</span>;
+        })}</div>}
+      </section>
+      <GoogleCalendarSettings connection={googleConnection} initialNotice={googleStatus} />
+      <section className="panel settings-integration">
+        <h2>{t("settings.integrations")}</h2>
+        <p>{t("settings.aiNote")}</p>
+        <p>{t("settings.secretNote")}</p>
+      </section>
+    </div>
+  );
+}
+
+function EmptyState({ title, description }: { title: string; description: string }) {
+  const { t, tx } = useLocalizedText();
+  const localizedTitle = t(title) === title ? tx(title) : t(title);
+  const localizedDescription = t(description) === description ? tx(description) : t(description);
+  return <div className="empty-state"><strong>{localizedTitle}</strong><p>{localizedDescription}</p></div>;
+}
+
+function AttendanceCalendar({ records }: { records: Row[] }) {
+  const { locale, t } = useLocalizedText();
+  const statuses = new Map<string, string>();
+  for (const record of records) {
+    const lesson = record.lessons as { starts_at?: string } | null;
+    const rawDate = lesson?.starts_at ?? value(record, "marked_at");
+    const timestamp = new Date(rawDate);
+    if (!Number.isNaN(timestamp.getTime())) {
+      statuses.set(timestamp.toISOString().slice(0, 10), value(record, "status"));
+    }
+  }
+
+  const today = new Date();
+  const dates = Array.from({ length: 35 }, (_, index) => {
+    const date = new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate() - 34 + index));
+    const key = date.toISOString().slice(0, 10);
+    return { key, date, status: statuses.get(key) };
+  });
+  const attendedCount = records.filter((record) => value(record, "status") === "attended").length;
+  const missedCount = records.filter((record) => ["missed", "absent"].includes(value(record, "status"))).length;
+
+  return (
+    <section className="panel attendance-panel">
+      <div className="panel-heading">
+        <div><h2>{t("field.attendance")}</h2><p>{t("lesson.attendanceCalendar")}</p></div>
+        <div className="attendance-totals"><span>{formatNumber(locale, attendedCount)} {t("lesson.attendedCount")}</span><span>{formatNumber(locale, missedCount)} {t("lesson.missedCount")}</span></div>
+      </div>
+      <div className="attendance-grid" role="img" aria-label={t("lesson.attendanceCalendar")}>
+        {dates.map(({ key, date, status }) => (
+          <span
+            className={`attendance-square${status ? ` ${status}` : ""}`}
+            title={`${formatLocaleDate(locale, date, { dateStyle: "medium" })}: ${translateStatus(locale, status ?? "")}`}
+            key={key}
+          />
+        ))}
+      </div>
+      <div className="attendance-legend">
+        <span><i className="attended" />{t("status.attended")}</span>
+        <span><i className="missed" />{t("status.missed")}</span>
+        <span><i className="cancelled_in_advance" />{t("status.cancelled_in_advance")}</span>
+        <span><i className="rescheduled" />{t("status.rescheduled")}</span>
+      </div>
+    </section>
+  );
+}

@@ -1,0 +1,404 @@
+import { notFound, redirect } from "next/navigation";
+import { ModulePage, type ModuleKey } from "@/components/module-page";
+import { getGoogleCalendarConnection } from "@/lib/google-calendar";
+import { getWorkspaceContext } from "@/lib/workspace";
+
+const sections = new Set<ModuleKey>([
+  "students",
+  "calendar",
+  "lessons",
+  "bookings",
+  "homework",
+  "vocabulary",
+  "payments",
+  "library",
+  "reports",
+  "messages",
+  "notifications",
+  "settings",
+]);
+
+type DataRow = Record<string, unknown>;
+
+function raise(error: { message: string } | null) {
+  if (error) {
+    throw new Error(error.message);
+  }
+}
+
+export default async function DashboardSectionPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ section: string }>;
+  searchParams: Promise<{ calendar?: string }>;
+}) {
+  const [{ section: rawSection }, { calendar }] = await Promise.all([params, searchParams]);
+  if (!sections.has(rawSection as ModuleKey)) {
+    notFound();
+  }
+  const section = rawSection as ModuleKey;
+  const current = await getWorkspaceContext();
+  if (!current) {
+    redirect("/login");
+  }
+  if (current.role === "parent") {
+    redirect("/dashboard");
+  }
+  if (current.role !== "tutor" && ["students", "bookings", "settings"].includes(section)) {
+    redirect("/dashboard");
+  }
+
+  const { supabase, workspaceId, role, user } = current;
+  const tutor = role === "tutor";
+  let students: DataRow[] = [];
+  let studentId: string | null = null;
+  if (tutor) {
+    const result = await supabase.from("students")
+      .select("id, full_name, status")
+      .eq("workspace_id", workspaceId)
+      .eq("status", "active")
+      .order("full_name");
+    raise(result.error);
+    students = result.data ?? [];
+  } else {
+    const result = await supabase.from("students")
+      .select("id")
+      .eq("workspace_id", workspaceId)
+      .eq("auth_user_id", user.id)
+      .maybeSingle();
+    raise(result.error);
+    studentId = result.data?.id ?? null;
+  }
+
+  let records: DataRow[] = [];
+  let availability: DataRow[] = [];
+  let blockedPeriods: DataRow[] = [];
+  let attendanceRecords: DataRow[] = [];
+  let aiReports: DataRow[] = [];
+  let settings: DataRow | null = null;
+  let googleConnection = null;
+
+  if (section === "students") {
+    const result = await supabase.from("students")
+      .select("id, auth_user_id, student_code, full_name, email, english_level, learning_goals, ai_enabled, status, created_at")
+      .eq("workspace_id", workspaceId)
+      .order("created_at", { ascending: false });
+    raise(result.error);
+    records = result.data ?? [];
+
+    const notesResult = await supabase.from("student_private_notes")
+      .select("id, student_id, body, created_at")
+      .eq("workspace_id", workspaceId)
+      .order("created_at", { ascending: false });
+    raise(notesResult.error);
+    const notesByStudent = new Map<string, DataRow[]>();
+    for (const note of notesResult.data ?? []) {
+      const studentNotes = notesByStudent.get(note.student_id) ?? [];
+      studentNotes.push(note);
+      notesByStudent.set(note.student_id, studentNotes);
+    }
+    records = records.map((student) => ({
+      ...student,
+      private_notes: notesByStudent.get(student.id as string) ?? [],
+    }));
+  }
+
+  if (section === "calendar") {
+    const result = await supabase.from("lessons")
+      .select("id, starts_at, ends_at, topic, status, meeting_url, students(full_name), attendance(status)")
+      .eq("workspace_id", workspaceId)
+      .eq("status", "confirmed")
+      .gte("starts_at", new Date().toISOString())
+      .order("starts_at")
+      .limit(60);
+    raise(result.error);
+    records = result.data ?? [];
+
+    const availabilityResult = await supabase.from("availability")
+      .select("id, weekday, starts_at, ends_at, lesson_minutes, break_minutes")
+      .eq("workspace_id", workspaceId)
+      .eq("is_enabled", true)
+      .order("weekday")
+      .order("starts_at");
+    raise(availabilityResult.error);
+    availability = availabilityResult.data ?? [];
+
+    if (tutor) {
+      const blockedResult = await supabase.from("blocked_periods")
+        .select("id, starts_at, ends_at, reason")
+        .eq("workspace_id", workspaceId)
+        .gte("ends_at", new Date().toISOString())
+        .order("starts_at")
+        .limit(30);
+      raise(blockedResult.error);
+      blockedPeriods = blockedResult.data ?? [];
+    }
+  }
+
+  if (section === "lessons") {
+    const result = await supabase.from("lessons")
+      .select("id, starts_at, ends_at, topic, status, meeting_url, students(full_name), attendance(status, marked_at)")
+      .eq("workspace_id", workspaceId)
+      .order("starts_at", { ascending: false })
+      .limit(100);
+    raise(result.error);
+    records = result.data ?? [];
+
+    if (!tutor && studentId) {
+      const attendanceResult = await supabase.from("attendance")
+        .select("id, status, marked_at, lessons(starts_at)")
+        .eq("workspace_id", workspaceId)
+        .eq("student_id", studentId)
+        .order("marked_at", { ascending: false })
+        .limit(90);
+      raise(attendanceResult.error);
+      attendanceRecords = attendanceResult.data ?? [];
+    } else if (tutor) {
+      const reportsResult = await supabase.from("ai_reports")
+        .select("id, student_id, report_type, content, status, created_at")
+        .eq("workspace_id", workspaceId)
+        .order("created_at", { ascending: false })
+        .limit(50);
+      raise(reportsResult.error);
+      aiReports = reportsResult.data ?? [];
+    }
+  }
+
+  if (section === "bookings") {
+    const query = supabase.from("bookings")
+      .select("id, starts_at, ends_at, status, student_message, tutor_message, students(full_name)")
+      .eq("workspace_id", workspaceId)
+      .order("starts_at", { ascending: false })
+      .limit(100);
+    if (tutor) {
+      const [bookingResult, cancellationResult] = await Promise.all([
+        query,
+        supabase.from("cancellation_requests")
+          .select("id, lesson_id, student_id, reason, status, created_at, students(full_name), lessons(starts_at)")
+          .eq("workspace_id", workspaceId)
+          .order("created_at", { ascending: false })
+          .limit(100),
+      ]);
+      raise(bookingResult.error ?? cancellationResult.error);
+      records = [
+        ...(bookingResult.data ?? []).map((booking) => ({ ...booking, record_type: "booking" })),
+        ...(cancellationResult.data ?? []).map((request) => {
+          const lessonRelation = request.lessons as { starts_at?: string } | null;
+          return {
+            ...request,
+            starts_at: lessonRelation?.starts_at ?? "",
+            record_type: "cancellation",
+          };
+        }),
+      ];
+    } else {
+      const result = await query.eq("student_id", studentId ?? "");
+      raise(result.error);
+      records = result.data ?? [];
+    }
+  }
+
+  if (section === "homework") {
+    if (tutor) {
+      const [assignments, submissions] = await Promise.all([
+        supabase.from("homework")
+          .select("id, title, instructions, due_at, status, students(full_name)")
+          .eq("workspace_id", workspaceId)
+          .order("created_at", { ascending: false })
+          .limit(100),
+        supabase.from("homework_submissions")
+          .select("id, homework_id, answer_text, feedback, status, submitted_at, homework(title, instructions), students(full_name)")
+          .eq("workspace_id", workspaceId)
+          .order("submitted_at", { ascending: false })
+          .limit(100),
+      ]);
+      raise(assignments.error ?? submissions.error);
+      records = [
+        ...(assignments.data ?? []).map((assignment) => ({ ...assignment, record_type: "assignment" })),
+        ...(submissions.data ?? []).map((submission) => ({
+          ...submission,
+          submission_id: submission.id,
+          record_type: "submission",
+        })),
+      ];
+    } else if (studentId) {
+      const result = await supabase.from("homework")
+        .select("id, title, instructions, due_at, status, homework_submissions(id, answer_text, feedback, status, submitted_at)")
+        .eq("workspace_id", workspaceId)
+        .eq("student_id", studentId)
+        .order("created_at", { ascending: false })
+        .limit(100);
+      raise(result.error);
+      records = (result.data ?? []).map((assignment) => {
+        const submission = Array.isArray(assignment.homework_submissions)
+          ? assignment.homework_submissions[0]
+          : null;
+        return {
+          ...assignment,
+          homework_id: assignment.id,
+          answer_text: submission?.answer_text ?? "",
+          feedback: submission?.feedback ?? "",
+          status: submission?.status ?? assignment.status,
+        };
+      });
+    }
+  }
+
+  if (section === "vocabulary") {
+    const query = supabase.from("vocabulary")
+      .select("id, student_id, term, translation, transcription, example, category, learned, students(full_name)")
+      .eq("workspace_id", workspaceId)
+      .order("term");
+    const result = tutor ? await query : await query.eq("student_id", studentId ?? "");
+    raise(result.error);
+    records = result.data ?? [];
+  }
+
+  if (section === "payments") {
+    if (tutor) {
+      const [payments, confirmations] = await Promise.all([
+        supabase.from("payments")
+          .select("id, amount, currency, status, description, created_at, students(full_name)")
+          .eq("workspace_id", workspaceId)
+          .order("created_at", { ascending: false })
+          .limit(100),
+        supabase.from("payment_confirmations")
+          .select("id, amount, status, details, created_at, students(full_name)")
+          .eq("workspace_id", workspaceId)
+          .order("created_at", { ascending: false })
+          .limit(100),
+      ]);
+      raise(payments.error ?? confirmations.error);
+      records = [
+        ...(payments.data ?? []).map((payment) => ({ ...payment, record_type: "payment" })),
+        ...(confirmations.data ?? []).map((confirmation) => ({
+          ...confirmation,
+          currency: "RUB",
+          description: confirmation.details,
+          record_type: "confirmation",
+        })),
+      ];
+    } else if (studentId) {
+      const [payments, confirmations] = await Promise.all([
+        supabase.from("payments")
+          .select("id, amount, currency, status, description, created_at")
+          .eq("workspace_id", workspaceId)
+          .eq("student_id", studentId)
+          .order("created_at", { ascending: false }),
+        supabase.from("payment_confirmations")
+          .select("id, amount, status, details, created_at")
+          .eq("workspace_id", workspaceId)
+          .eq("student_id", studentId)
+          .order("created_at", { ascending: false }),
+      ]);
+      raise(payments.error ?? confirmations.error);
+      records = [
+        ...(payments.data ?? []).map((payment) => ({ ...payment, record_type: "payment" })),
+        ...(confirmations.data ?? []).map((confirmation) => ({
+          ...confirmation,
+          currency: "RUB",
+          description: confirmation.details,
+          record_type: "confirmation",
+        })),
+      ];
+    }
+  }
+
+  if (section === "library") {
+    if (tutor) {
+      const result = await supabase.from("library_items")
+        .select("id, title, item_type, storage_path, mime_type, file_size, created_at")
+        .eq("workspace_id", workspaceId)
+        .order("created_at", { ascending: false })
+        .limit(100);
+      raise(result.error);
+      records = result.data ?? [];
+    } else if (studentId) {
+      const result = await supabase.from("library_assignments")
+        .select("library_items(id, title, item_type, storage_path, mime_type, file_size)")
+        .eq("workspace_id", workspaceId)
+        .eq("student_id", studentId);
+      raise(result.error);
+      records = (result.data ?? []).flatMap((assignment) => {
+        const relation = assignment.library_items;
+        const item = Array.isArray(relation)
+          ? relation[0] as DataRow | undefined
+          : relation as DataRow | null;
+        return item ? [item] : [];
+      });
+    }
+
+    records = await Promise.all(records.map(async (item) => {
+      const path = item.storage_path;
+      if (typeof path !== "string" || !path) {
+        return item;
+      }
+      const { data, error } = await supabase.storage.from("workspace-files").createSignedUrl(path, 10 * 60);
+      raise(error);
+      if (!data) {
+        throw new Error("Не удалось создать защищённую ссылку на файл.");
+      }
+      return { ...item, signed_url: data.signedUrl };
+    }));
+  }
+
+  if (section === "reports") {
+    const query = supabase.from("monthly_reports")
+      .select("id, student_id, report_month, title, body, status, published_at, students(full_name)")
+      .eq("workspace_id", workspaceId)
+      .order("report_month", { ascending: false });
+    const result = tutor ? await query : await query.eq("student_id", studentId ?? "").eq("status", "published");
+    raise(result.error);
+    records = result.data ?? [];
+  }
+
+  if (section === "messages") {
+    const result = await supabase.from("messages")
+      .select("id, sender_id, recipient_id, subject, body, read_at, created_at")
+      .eq("workspace_id", workspaceId)
+      .or(`sender_id.eq.${user.id},recipient_id.eq.${user.id}`)
+      .order("created_at", { ascending: false })
+      .limit(100);
+    raise(result.error);
+    records = (result.data ?? []).map((message) => ({ ...message, current_user_id: user.id }));
+  }
+
+  if (section === "notifications") {
+    const result = await supabase.from("notifications")
+      .select("id, title, body, kind, read_at, created_at, translation_key, translation_params")
+      .eq("recipient_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(100);
+    raise(result.error);
+    records = result.data ?? [];
+  }
+
+  if (section === "settings") {
+    const [settingsResult, availabilityResult] = await Promise.all([
+      supabase.from("workspace_settings").select("*").eq("workspace_id", workspaceId).maybeSingle(),
+      supabase.from("availability").select("id, weekday, starts_at, ends_at, lesson_minutes, break_minutes, is_enabled")
+        .eq("workspace_id", workspaceId).order("weekday").order("starts_at"),
+    ]);
+    raise(settingsResult.error ?? availabilityResult.error);
+    settings = settingsResult.data;
+    availability = availabilityResult.data ?? [];
+    googleConnection = await getGoogleCalendarConnection(current);
+  }
+
+  return (
+    <ModulePage
+      section={section}
+      role={role}
+      records={records}
+      students={students as { id: string; full_name: string; status?: string }[]}
+      settings={settings}
+      availability={availability}
+      blockedPeriods={blockedPeriods}
+      attendanceRecords={attendanceRecords}
+      aiReports={aiReports}
+      googleConnection={googleConnection}
+      googleStatus={calendar}
+    />
+  );
+}

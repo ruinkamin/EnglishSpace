@@ -1,0 +1,1042 @@
+"use server";
+
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { revalidatePath } from "next/cache";
+import type { ActionResult } from "@/app/actions/auth";
+import {
+  deleteGoogleLessonEvent,
+  ensureGoogleTimeIsFree,
+  getGoogleCalendarConnection,
+  markGoogleCalendarSyncError,
+  markGoogleCalendarSyncSuccess,
+  syncGoogleLessonEvent,
+} from "@/lib/google-calendar";
+import { getWorkspaceContext, requireTutor } from "@/lib/workspace";
+
+function text(data: FormData, key: string, label: string, maxLength = 1000) {
+  const value = data.get(key);
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error(`Заполните поле «${label}».`);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length > maxLength) {
+    throw new Error(`Поле «${label}» слишком длинное.`);
+  }
+  return trimmed;
+}
+
+function optionalText(data: FormData, key: string, maxLength = 1000) {
+  const value = data.get(key);
+  if (typeof value !== "string") {
+    return "";
+  }
+  const trimmed = value.trim();
+  if (trimmed.length > maxLength) {
+    throw new Error("Слишком длинное значение.");
+  }
+  return trimmed;
+}
+
+function positiveNumber(data: FormData, key: string, label: string) {
+  const value = Number(data.get(key));
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(`Укажите корректное значение для поля «${label}».`);
+  }
+  return value;
+}
+
+function dateValue(data: FormData, key: string, label: string) {
+  const value = text(data, key, label, 80);
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    throw new Error(`Укажите корректную дату и время: «${label}».`);
+  }
+  return date.toISOString();
+}
+
+async function context() {
+  const current = await getWorkspaceContext();
+  if (!current) {
+    throw new Error("Сессия истекла. Войдите в аккаунт снова.");
+  }
+  return current;
+}
+
+async function run(action: () => Promise<ActionResult>): Promise<ActionResult> {
+  try {
+    return await action();
+  } catch (error) {
+    return {
+      ok: false,
+      error: error instanceof Error ? error.message : "Не удалось выполнить действие.",
+    };
+  }
+}
+
+type LessonCalendarData = {
+  id: string;
+  starts_at: string;
+  ends_at: string;
+  topic: string;
+  google_event_id?: string | null;
+  google_calendar_id?: string | null;
+  students?: { full_name?: string } | null;
+};
+
+async function syncLessonCalendar(current: Awaited<ReturnType<typeof context>>, lesson: LessonCalendarData) {
+  try {
+    const result = await syncGoogleLessonEvent(current, {
+      id: lesson.id,
+      starts_at: lesson.starts_at,
+      ends_at: lesson.ends_at,
+      topic: lesson.topic,
+      student_name: lesson.students?.full_name ?? "",
+    }, lesson.google_event_id, lesson.google_calendar_id);
+    if (result.status === "read_only") {
+      return "settings.google.warning.readOnlyLesson";
+    }
+    return undefined;
+  } catch (error) {
+    await markGoogleCalendarSyncError(current, error);
+    return "settings.google.warning.notSynced";
+  }
+}
+
+async function removeLessonCalendarEvent(
+  current: Awaited<ReturnType<typeof context>>,
+  lesson: Pick<LessonCalendarData, "id" | "google_event_id" | "google_calendar_id">,
+) {
+  if (!lesson.google_event_id) {
+    return undefined;
+  }
+  try {
+    await deleteGoogleLessonEvent(current, lesson.google_event_id, lesson.google_calendar_id);
+    const { error } = await current.supabase.from("lessons")
+      .update({ google_event_id: null, google_calendar_id: null })
+      .eq("id", lesson.id)
+      .eq("workspace_id", current.workspaceId);
+    if (error) {
+      throw error;
+    }
+    await markGoogleCalendarSyncSuccess(current);
+    return undefined;
+  } catch (error) {
+    await markGoogleCalendarSyncError(current, error);
+    return "settings.google.warning.notSynced";
+  }
+}
+
+export async function createStudentAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const fullName = text(data, "full_name", "Имя ученика", 160);
+    const email = optionalText(data, "email", 254);
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new Error("Проверьте адрес электронной почты.");
+    }
+    const englishLevel = text(data, "english_level", "Уровень английского", 20);
+    const allowedLevels = ["Pre-A1", "A1", "A2", "B1", "B2", "C1", "C2"];
+    if (!allowedLevels.includes(englishLevel)) {
+      throw new Error("Выберите корректный уровень английского.");
+    }
+
+    const { error } = await current.supabase.from("students").insert({
+      workspace_id: current.workspaceId,
+      student_code: `STU-${randomUUID().slice(0, 8).toUpperCase()}`,
+      full_name: fullName,
+      email: email || null,
+      english_level: englishLevel,
+      learning_goals: optionalText(data, "learning_goals", 2000),
+    });
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/students");
+    revalidatePath("/dashboard");
+    return { ok: true, message: "Профиль ученика создан." };
+  });
+}
+
+export async function issueStudentInviteAction(studentId: string): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const { data: student, error: studentError } = await current.supabase
+      .from("students")
+      .select("id, auth_user_id")
+      .eq("id", studentId)
+      .eq("workspace_id", current.workspaceId)
+      .maybeSingle();
+    if (studentError) {
+      throw studentError;
+    }
+    if (!student || student.auth_user_id) {
+      throw new Error("Ученик не найден или уже создал аккаунт.");
+    }
+
+    const code = randomBytes(32).toString("base64url");
+    const { error } = await current.supabase.from("student_invites").insert({
+      workspace_id: current.workspaceId,
+      student_id: student.id,
+      token_hash: createHash("sha256").update(code).digest("hex"),
+      expires_at: new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString(),
+      created_by: current.user.id,
+    });
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/students");
+    return {
+      ok: true,
+      message: "Приглашение действительно 14 дней.",
+      data: { inviteUrl: `/register/student?invite=${encodeURIComponent(code)}` },
+    };
+  });
+}
+
+export async function updateStudentStatusAction(
+  studentId: string,
+  status: "active" | "archived" | "inactive",
+): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const { error } = await current.supabase
+      .from("students")
+      .update({ status, updated_at: new Date().toISOString() })
+      .eq("id", studentId)
+      .eq("workspace_id", current.workspaceId);
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/students");
+    return { ok: true, message: status === "active" ? "Профиль восстановлен." : "Статус профиля обновлён." };
+  });
+}
+
+export async function setStudentAiEnabledAction(
+  studentId: string,
+  enabled: boolean,
+): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const { error } = await current.supabase.from("students")
+      .update({ ai_enabled: enabled, updated_at: new Date().toISOString() })
+      .eq("id", studentId)
+      .eq("workspace_id", current.workspaceId);
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/students");
+    return {
+      ok: true,
+      message: enabled ? "ИИ разрешён для этого ученика." : "ИИ отключён для этого ученика.",
+    };
+  });
+}
+
+export async function deleteStudentAction(studentId: string): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const { data: linkedLessons, error: lessonsError } = await current.supabase.from("lessons")
+      .select("google_event_id, google_calendar_id")
+      .eq("student_id", studentId)
+      .eq("workspace_id", current.workspaceId)
+      .not("google_event_id", "is", null);
+    if (lessonsError) {
+      throw lessonsError;
+    }
+    const connection = await getGoogleCalendarConnection(current);
+    let warning: string | undefined;
+    if (connection) {
+      try {
+        for (const lesson of linkedLessons ?? []) {
+          await deleteGoogleLessonEvent(
+            current,
+            lesson.google_event_id,
+            lesson.google_calendar_id,
+          );
+        }
+      } catch (error) {
+        await markGoogleCalendarSyncError(current, error);
+        throw error;
+      }
+    } else if (linkedLessons?.length) {
+      warning = "settings.google.warning.disconnectedEvents";
+    }
+    const { error } = await current.supabase.from("students")
+      .delete().eq("id", studentId).eq("workspace_id", current.workspaceId);
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/students");
+    return { ok: true, message: "Профиль и связанные данные удалены.", warning };
+  });
+}
+
+export async function createLessonAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const studentId = text(data, "student_id", "Ученик", 80);
+    const startsAt = dateValue(data, "starts_at", "Начало занятия");
+    const endsAt = dateValue(data, "ends_at", "Окончание занятия");
+    if (new Date(endsAt) <= new Date(startsAt)) {
+      throw new Error("Время окончания должно быть позже времени начала.");
+    }
+    const { data: student, error: studentError } = await current.supabase.from("students")
+      .select("id, full_name")
+      .eq("id", studentId)
+      .eq("workspace_id", current.workspaceId)
+      .maybeSingle();
+    if (studentError) {
+      throw studentError;
+    }
+    if (!student) {
+      throw new Error("Ученик не найден в вашем пространстве.");
+    }
+    await ensureGoogleTimeIsFree(current, startsAt, endsAt);
+    const { data: lesson, error } = await current.supabase.from("lessons").insert({
+      workspace_id: current.workspaceId,
+      student_id: studentId,
+      starts_at: startsAt,
+      ends_at: endsAt,
+      topic: optionalText(data, "topic", 300),
+      meeting_url: optionalText(data, "meeting_url", 1000) || null,
+      created_by: current.user.id,
+    }).select("id").single();
+    if (error) {
+      throw error;
+    }
+    const warning = await syncLessonCalendar(current, {
+      id: lesson.id,
+      starts_at: startsAt,
+      ends_at: endsAt,
+      topic: optionalText(data, "topic", 300),
+      students: { full_name: student.full_name },
+    });
+    revalidatePath("/dashboard/calendar");
+    revalidatePath("/dashboard/lessons");
+    revalidatePath("/dashboard");
+    return { ok: true, message: "Занятие добавлено в календарь.", warning };
+  });
+}
+
+export async function createBookingAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    if (current.role !== "student") {
+      throw new Error("Запросить занятие может только ученик.");
+    }
+    const startsAt = dateValue(data, "starts_at", "Дата и время");
+    const { data: student, error: studentError } = await current.supabase
+      .from("students").select("id").eq("auth_user_id", current.user.id).maybeSingle();
+    if (studentError) {
+      throw studentError;
+    }
+    if (!student) {
+      throw new Error("Профиль ученика не найден.");
+    }
+    const { data: settings, error: settingsError } = await current.supabase
+      .from("workspace_settings").select("lesson_minutes")
+      .eq("workspace_id", current.workspaceId).maybeSingle();
+    if (settingsError) {
+      throw settingsError;
+    }
+    const minutes = settings?.lesson_minutes ?? 60;
+    const endsAt = new Date(new Date(startsAt).getTime() + minutes * 60_000).toISOString();
+    await ensureGoogleTimeIsFree(current, startsAt, endsAt);
+    const { error } = await current.supabase.from("bookings").insert({
+      workspace_id: current.workspaceId,
+      student_id: student.id,
+      starts_at: startsAt,
+      ends_at: endsAt,
+      status: "pending",
+      student_message: optionalText(data, "message", 1000),
+    });
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/bookings");
+    revalidatePath("/dashboard");
+    return { ok: true, message: "Запрос отправлен преподавателю." };
+  });
+}
+
+export async function reviewBookingAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const id = text(data, "id", "Заявка", 80);
+    const decision = text(data, "decision", "Решение", 20);
+    let warning: string | undefined;
+    if (decision === "approve") {
+      const { data: booking, error: bookingError } = await current.supabase.from("bookings")
+        .select("id, starts_at, ends_at, students(full_name)")
+        .eq("id", id)
+        .eq("workspace_id", current.workspaceId)
+        .eq("status", "pending")
+        .maybeSingle();
+      if (bookingError) {
+        throw bookingError;
+      }
+      if (!booking) {
+        throw new Error("Заявка не найдена или уже обработана.");
+      }
+      await ensureGoogleTimeIsFree(current, booking.starts_at, booking.ends_at);
+      const { error } = await current.supabase.rpc("approve_booking", { target_booking: id });
+      if (error) {
+        throw error;
+      }
+      const { data: lesson, error: lessonError } = await current.supabase.from("lessons")
+        .select("id, starts_at, ends_at, topic, students(full_name)")
+        .eq("booking_id", id)
+        .eq("workspace_id", current.workspaceId)
+        .maybeSingle();
+      if (lessonError) {
+        throw lessonError;
+      }
+      if (!lesson) {
+        throw new Error("Подтверждённое занятие не найдено.");
+      }
+      warning = await syncLessonCalendar(current, lesson as LessonCalendarData);
+    } else if (decision === "reject") {
+      const { error } = await current.supabase.from("bookings")
+        .update({ status: "rejected", tutor_message: optionalText(data, "message", 1000) })
+        .eq("id", id).eq("workspace_id", current.workspaceId).eq("status", "pending");
+      if (error) {
+        throw error;
+      }
+    } else {
+      throw new Error("Неизвестное решение по заявке.");
+    }
+    revalidatePath("/dashboard/bookings");
+    revalidatePath("/dashboard/calendar");
+    revalidatePath("/dashboard");
+    return { ok: true, message: decision === "approve" ? "Занятие подтверждено и добавлено в календарь." : "Заявка отклонена.", warning };
+  });
+}
+
+export async function requestLessonCancellationAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    const lessonId = text(data, "lesson_id", "Занятие", 80);
+    const reason = optionalText(data, "reason", 1000);
+    let warning: string | undefined;
+    if (current.role === "tutor") {
+      const { data: lesson, error: lessonError } = await current.supabase.from("lessons")
+        .select("id, google_event_id, google_calendar_id")
+        .eq("id", lessonId)
+        .eq("workspace_id", current.workspaceId)
+        .maybeSingle();
+      if (lessonError) {
+        throw lessonError;
+      }
+      if (!lesson) {
+        throw new Error("Занятие не найдено в вашем пространстве.");
+      }
+      const { error } = await current.supabase.rpc("cancel_lesson", { target_lesson: lessonId });
+      if (error) {
+        throw error;
+      }
+      warning = await removeLessonCalendarEvent(current, lesson);
+    } else {
+      const { data: student, error: studentError } = await current.supabase.from("students")
+        .select("id").eq("auth_user_id", current.user.id).maybeSingle();
+      if (studentError) {
+        throw studentError;
+      }
+      if (!student) {
+        throw new Error("Профиль ученика не найден.");
+      }
+      const { error } = await current.supabase.from("cancellation_requests").insert({
+        workspace_id: current.workspaceId,
+        lesson_id: lessonId,
+        student_id: student.id,
+        reason,
+      });
+      if (error) {
+        throw error;
+      }
+    }
+    revalidatePath("/dashboard/calendar");
+    revalidatePath("/dashboard/lessons");
+    return {
+      ok: true,
+      message: current.role === "tutor" ? "Занятие отменено." : "Запрос на отмену отправлен преподавателю.",
+      warning,
+    };
+  });
+}
+
+export async function rescheduleLessonAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const lessonId = text(data, "lesson_id", "Занятие", 80);
+    const startsAt = dateValue(data, "starts_at", "Новое начало");
+    const endsAt = dateValue(data, "ends_at", "Новое окончание");
+    if (new Date(endsAt) <= new Date(startsAt)) {
+      throw new Error("Окончание должно быть позже начала.");
+    }
+    const { data: lesson, error: lessonError } = await current.supabase.from("lessons")
+      .select("id, starts_at, ends_at, topic, google_event_id, google_calendar_id, students(full_name)")
+      .eq("id", lessonId)
+      .eq("workspace_id", current.workspaceId)
+      .eq("status", "confirmed")
+      .maybeSingle();
+    if (lessonError) {
+      throw lessonError;
+    }
+    if (!lesson) {
+      throw new Error("Занятие не найдено в вашем пространстве.");
+    }
+    const connection = await getGoogleCalendarConnection(current);
+    const ignoredEventId = connection?.selected_calendar_id === lesson.google_calendar_id
+      ? lesson.google_event_id
+      : null;
+    await ensureGoogleTimeIsFree(current, startsAt, endsAt, ignoredEventId);
+    const { error } = await current.supabase.rpc("reschedule_lesson", {
+      target_lesson: lessonId,
+      new_starts_at: startsAt,
+      new_ends_at: endsAt,
+    });
+    if (error) {
+      throw error;
+    }
+    const warning = await syncLessonCalendar(current, {
+      ...lesson,
+      starts_at: startsAt,
+      ends_at: endsAt,
+    } as LessonCalendarData);
+    revalidatePath("/dashboard/calendar");
+    revalidatePath("/dashboard/lessons");
+    return { ok: true, message: "Занятие перенесено.", warning };
+  });
+}
+
+export async function reviewCancellationRequestAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const requestId = text(data, "request_id", "Запрос", 80);
+    const decision = text(data, "decision", "Решение", 20);
+    if (decision !== "approved" && decision !== "rejected") {
+      throw new Error("Недопустимое решение.");
+    }
+    let lessonToDelete: LessonCalendarData | null = null;
+    if (decision === "approved") {
+      const { data: cancellation, error: cancellationError } = await current.supabase
+        .from("cancellation_requests")
+        .select("lesson_id")
+        .eq("id", requestId)
+        .eq("workspace_id", current.workspaceId)
+        .eq("status", "pending")
+        .maybeSingle();
+      if (cancellationError) {
+        throw cancellationError;
+      }
+      if (!cancellation) {
+        throw new Error("Запрос на отмену не найден или уже обработан.");
+      }
+      const { data: lesson, error: lessonError } = await current.supabase.from("lessons")
+        .select("id, starts_at, ends_at, topic, google_event_id, google_calendar_id")
+        .eq("id", cancellation.lesson_id)
+        .eq("workspace_id", current.workspaceId)
+        .maybeSingle();
+      if (lessonError) {
+        throw lessonError;
+      }
+      if (!lesson) {
+        throw new Error("Занятие не найдено в вашем пространстве.");
+      }
+      lessonToDelete = lesson;
+    }
+    const { error } = await current.supabase.rpc("resolve_cancellation_request", {
+      target_request: requestId,
+      decision,
+    });
+    if (error) {
+      throw error;
+    }
+    const warning = lessonToDelete
+      ? await removeLessonCalendarEvent(current, lessonToDelete)
+      : undefined;
+    revalidatePath("/dashboard/bookings");
+    revalidatePath("/dashboard/calendar");
+    revalidatePath("/dashboard/lessons");
+    return {
+      ok: true,
+      message: decision === "approved" ? "Занятие отменено." : "Запрос на отмену отклонён.",
+      warning,
+    };
+  });
+}
+
+export async function markAttendanceAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const lessonId = text(data, "lesson_id", "Занятие", 80);
+    const status = text(data, "status", "Статус посещаемости", 40);
+    const { error } = await current.supabase.rpc("mark_lesson_attendance", {
+      target_lesson: lessonId,
+      attendance_status: status,
+      attendance_note: optionalText(data, "note", 1000),
+    });
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/lessons");
+    revalidatePath("/dashboard");
+    return { ok: true, message: "Посещаемость сохранена." };
+  });
+}
+
+export async function createHomeworkAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const studentId = text(data, "student_id", "Ученик", 80);
+    const title = text(data, "title", "Название задания", 180);
+    const instructions = optionalText(data, "instructions", 5000);
+    const dueValue = optionalText(data, "due_at", 80);
+    const { error } = await current.supabase.from("homework").insert({
+      workspace_id: current.workspaceId,
+      student_id: studentId,
+      title,
+      instructions,
+      due_at: dueValue ? new Date(dueValue).toISOString() : null,
+      created_by: current.user.id,
+    });
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/homework");
+    revalidatePath("/dashboard");
+    return { ok: true, message: "Домашнее задание назначено." };
+  });
+}
+
+export async function submitHomeworkAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    if (current.role !== "student") {
+      throw new Error("Отправить ответ может только ученик.");
+    }
+    const homeworkId = text(data, "homework_id", "Задание", 80);
+    const answer = text(data, "answer_text", "Ответ", 10_000);
+    const { error } = await current.supabase.rpc("submit_homework", {
+      target_homework: homeworkId,
+      answer,
+    });
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/homework");
+    revalidatePath("/dashboard");
+    return { ok: true, message: "Ответ отправлен преподавателю." };
+  });
+}
+
+export async function reviewHomeworkSubmissionAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const id = text(data, "submission_id", "Ответ", 80);
+    const feedback = text(data, "feedback", "Комментарий", 5000);
+    const { error } = await current.supabase.rpc("review_homework_submission", {
+      target_submission: id,
+      response_feedback: feedback,
+    });
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/homework");
+    return { ok: true, message: "Ответ проверен, комментарий сохранён." };
+  });
+}
+
+export async function addVocabularyAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const { error } = await current.supabase.from("vocabulary").insert({
+      workspace_id: current.workspaceId,
+      student_id: text(data, "student_id", "Ученик", 80),
+      term: text(data, "term", "Слово или выражение", 120),
+      translation: optionalText(data, "translation", 500),
+      transcription: optionalText(data, "transcription", 200),
+      example: optionalText(data, "example", 1000),
+      category: optionalText(data, "category", 80),
+      approved_by: current.user.id,
+    });
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/vocabulary");
+    return { ok: true, message: "Слово добавлено в словарь ученика." };
+  });
+}
+
+export async function toggleVocabularyAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    if (current.role !== "student") {
+      throw new Error("Изменить статус слов может только ученик.");
+    }
+    const id = text(data, "id", "Слово", 80);
+    const learned = data.get("learned") === "true";
+    const { error } = await current.supabase.from("vocabulary").update({ learned })
+      .eq("id", id).eq("workspace_id", current.workspaceId);
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/vocabulary");
+    return { ok: true, message: learned ? "Слово отмечено как изученное." : "Слово возвращено на повторение." };
+  });
+}
+
+export async function createPaymentAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const { error } = await current.supabase.from("payments").insert({
+      workspace_id: current.workspaceId,
+      student_id: text(data, "student_id", "Ученик", 80),
+      amount: positiveNumber(data, "amount", "Сумма"),
+      currency: optionalText(data, "currency", 3).toUpperCase() || "RUB",
+      description: optionalText(data, "description", 500),
+      status: "pending",
+      created_by: current.user.id,
+    });
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/payments");
+    revalidatePath("/dashboard");
+    return { ok: true, message: "Платёж добавлен." };
+  });
+}
+
+export async function submitPaymentConfirmationAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    if (current.role !== "student") {
+      throw new Error("Подтвердить оплату может только ученик.");
+    }
+    const { data: student, error: studentError } = await current.supabase.from("students")
+      .select("id").eq("auth_user_id", current.user.id).maybeSingle();
+    if (studentError) {
+      throw studentError;
+    }
+    if (!student) {
+      throw new Error("Профиль ученика не найден.");
+    }
+    const { error } = await current.supabase.from("payment_confirmations").insert({
+      workspace_id: current.workspaceId,
+      student_id: student.id,
+      amount: positiveNumber(data, "amount", "Сумма"),
+      details: optionalText(data, "details", 1000),
+    });
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/payments");
+    return { ok: true, message: "Информация об оплате отправлена преподавателю." };
+  });
+}
+
+export async function reviewPaymentConfirmationAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const id = text(data, "id", "Подтверждение оплаты", 80);
+    const decision = text(data, "decision", "Решение", 20);
+    if (decision !== "confirmed" && decision !== "rejected") {
+      throw new Error("Недопустимое решение.");
+    }
+    const { error } = await current.supabase.rpc("review_payment_confirmation", {
+      target_confirmation: id,
+      decision,
+    });
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/payments");
+    revalidatePath("/dashboard");
+    return { ok: true, message: decision === "confirmed" ? "Оплата подтверждена." : "Оплата отклонена." };
+  });
+}
+
+export async function uploadLibraryFileAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const file = data.get("file");
+    if (!(file instanceof File) || file.size === 0) {
+      throw new Error("Выберите файл для загрузки.");
+    }
+    const allowedTypes = new Set([
+      "application/pdf",
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+      "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+      "audio/mpeg",
+      "audio/mp4",
+      "audio/wav",
+    ]);
+    if (!allowedTypes.has(file.type)) {
+      throw new Error("Поддерживаются PDF, DOCX, изображения и аудиофайлы.");
+    }
+    if (file.size > 20 * 1024 * 1024) {
+      throw new Error("Максимальный размер файла — 20 МБ.");
+    }
+
+    const title = optionalText(data, "title", 180);
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-120) || "material";
+    const storagePath = `${current.workspaceId}/${randomUUID()}-${safeName}`;
+    const { error: uploadError } = await current.supabase.storage
+      .from("workspace-files")
+      .upload(storagePath, file, { contentType: file.type, upsert: false });
+    if (uploadError) {
+      throw uploadError;
+    }
+
+    const { error: itemError } = await current.supabase.from("library_items").insert({
+      workspace_id: current.workspaceId,
+      title: title || safeName,
+      item_type: "file",
+      storage_path: storagePath,
+      mime_type: file.type,
+      file_size: file.size,
+      created_by: current.user.id,
+    });
+    if (itemError) {
+      const { error: removeError } = await current.supabase.storage.from("workspace-files").remove([storagePath]);
+      throw new Error(removeError
+        ? `Файл загружен, но запись не создана; не удалось удалить файл: ${removeError.message}. Причина: ${itemError.message}`
+        : `Не удалось сохранить материал: ${itemError.message}`);
+    }
+    revalidatePath("/dashboard/library");
+    return { ok: true, message: "Материал загружен в закрытую библиотеку." };
+  });
+}
+
+export async function assignLibraryItemAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const { error } = await current.supabase.from("library_assignments").insert({
+      workspace_id: current.workspaceId,
+      library_item_id: text(data, "item_id", "Материал", 80),
+      student_id: text(data, "student_id", "Ученик", 80),
+      assigned_by: current.user.id,
+    });
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/library");
+    return { ok: true, message: "Материал назначен ученику." };
+  });
+}
+
+export async function createMonthlyReportAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const reportMonth = text(data, "report_month", "Месяц отчёта", 10);
+    if (!/^\d{4}-\d{2}$/.test(reportMonth)) {
+      throw new Error("Выберите месяц для отчёта.");
+    }
+    const { error } = await current.supabase.from("monthly_reports").insert({
+      workspace_id: current.workspaceId,
+      student_id: text(data, "student_id", "Ученик", 80),
+      report_month: `${reportMonth}-01`,
+      title: text(data, "title", "Название отчёта", 180),
+      body: text(data, "body", "Содержание отчёта", 8000),
+      created_by: current.user.id,
+    });
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/reports");
+    return { ok: true, message: "Черновик отчёта сохранён." };
+  });
+}
+
+export async function publishMonthlyReportAction(reportId: string): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const { error } = await current.supabase.from("monthly_reports")
+      .update({ status: "published", published_at: new Date().toISOString() })
+      .eq("id", reportId).eq("workspace_id", current.workspaceId).eq("status", "draft");
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/reports");
+    return { ok: true, message: "Отчёт опубликован ученику." };
+  });
+}
+
+export async function sendMessageAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    const body = text(data, "body", "Сообщение", 5000);
+    let recipientId: string | null = null;
+    if (current.role === "tutor") {
+      const studentId = text(data, "student_id", "Ученик", 80);
+      const { data: student, error } = await current.supabase.from("students")
+        .select("auth_user_id").eq("id", studentId).maybeSingle();
+      if (error) {
+        throw error;
+      }
+      recipientId = student?.auth_user_id ?? null;
+    } else {
+      const { data: tutor, error } = await current.supabase.from("workspace_members")
+        .select("user_id").eq("workspace_id", current.workspaceId).eq("role", "tutor").limit(1).maybeSingle();
+      if (error) {
+        throw error;
+      }
+      recipientId = tutor?.user_id ?? null;
+    }
+    if (!recipientId) {
+      throw new Error("У получателя ещё нет аккаунта в English Space.");
+    }
+    const { error } = await current.supabase.from("messages").insert({
+      workspace_id: current.workspaceId,
+      sender_id: current.user.id,
+      recipient_id: recipientId,
+      subject: optionalText(data, "subject", 180),
+      body,
+    });
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/messages");
+    return { ok: true, message: "Сообщение отправлено в кабинет получателя." };
+  });
+}
+
+export async function saveWorkspaceSettingsAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const lessonMinutes = Number(data.get("lesson_minutes"));
+    const price = Number(data.get("price_per_lesson"));
+    const currency = text(data, "currency", "Валюта", 3).toUpperCase();
+    if (!Number.isInteger(lessonMinutes) || lessonMinutes < 15 || lessonMinutes > 240) {
+      throw new Error("Длительность занятия должна быть от 15 до 240 минут.");
+    }
+    if (!Number.isFinite(price) || price < 0 || !/^[A-Z]{3}$/.test(currency)) {
+      throw new Error("Проверьте стоимость и код валюты.");
+    }
+    const { error } = await current.supabase.from("workspace_settings").update({
+      lesson_minutes: lessonMinutes,
+      price_per_lesson: price,
+      currency,
+      ai_enabled: data.get("ai_enabled") === "true",
+      updated_at: new Date().toISOString(),
+    }).eq("workspace_id", current.workspaceId);
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/settings");
+    return { ok: true, message: "Настройки сохранены." };
+  });
+}
+
+export async function saveAvailabilityAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const weekday = Number(data.get("weekday"));
+    const startsAt = text(data, "starts_at", "Начало рабочего времени", 5);
+    const endsAt = text(data, "ends_at", "Окончание рабочего времени", 5);
+    const lessonMinutes = Number(data.get("lesson_minutes"));
+    if (!Number.isInteger(weekday) || weekday < 0 || weekday > 6 ||
+        !/^([01]\d|2[0-3]):[0-5]\d$/.test(startsAt) ||
+        !/^([01]\d|2[0-3]):[0-5]\d$/.test(endsAt) ||
+        endsAt <= startsAt || !Number.isInteger(lessonMinutes) || lessonMinutes < 15 || lessonMinutes > 240) {
+      throw new Error("Проверьте день недели, время и длительность занятия.");
+    }
+    const { error } = await current.supabase.from("availability").upsert({
+      workspace_id: current.workspaceId,
+      weekday,
+      starts_at: startsAt,
+      ends_at: endsAt,
+      lesson_minutes: lessonMinutes,
+      is_enabled: true,
+    }, { onConflict: "workspace_id,weekday,starts_at" });
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/settings");
+    revalidatePath("/dashboard/calendar");
+    return { ok: true, message: "Рабочее время сохранено." };
+  });
+}
+
+export async function createBlockedPeriodAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const startsAt = dateValue(data, "starts_at", "Начало периода");
+    const endsAt = dateValue(data, "ends_at", "Окончание периода");
+    if (new Date(endsAt) <= new Date(startsAt)) {
+      throw new Error("Окончание должно быть позже начала.");
+    }
+    const { error } = await current.supabase.from("blocked_periods").insert({
+      workspace_id: current.workspaceId,
+      starts_at: startsAt,
+      ends_at: endsAt,
+      reason: optionalText(data, "reason", 500),
+      created_by: current.user.id,
+    });
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/calendar");
+    return { ok: true, message: "Период недоступности добавлен." };
+  });
+}
+
+export async function createPrivateNoteAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const { error } = await current.supabase.from("student_private_notes").insert({
+      workspace_id: current.workspaceId,
+      student_id: text(data, "student_id", "Ученик", 80),
+      author_id: current.user.id,
+      body: text(data, "body", "Заметка", 4000),
+    });
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/students");
+    return { ok: true, message: "Личная заметка сохранена и видна только преподавателю." };
+  });
+}
+
+export async function markNotificationReadAction(notificationId: string): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    const { error } = await current.supabase.from("notifications")
+      .update({ read_at: new Date().toISOString() })
+      .eq("id", notificationId)
+      .eq("recipient_id", current.user.id)
+      .is("read_at", null);
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/notifications");
+    revalidatePath("/dashboard");
+    return { ok: true, message: "Уведомление отмечено прочитанным." };
+  });
+}
