@@ -36,7 +36,7 @@ These steps are for a **fresh, dedicated test project**. The combined script ref
    cp .env.example .env.local
    ```
 
-   Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` and the server-only `SUPABASE_SERVICE_ROLE_KEY` to the corresponding values from step 5. Keep `NEXT_PUBLIC_SITE_URL=http://localhost:3000`. Leave Google and OpenAI values empty for initial testing. `.env.local` is ignored by Git; do not share or commit it.
+   Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` (or `NEXT_PUBLIC_SUPABASE_ANON_KEY`) and the server-only `SUPABASE_SERVICE_ROLE_KEY` to the corresponding values from step 5. If both public key variables are set, `NEXT_PUBLIC_SUPABASE_ANON_KEY` takes precedence. Keep `NEXT_PUBLIC_SITE_URL=http://localhost:3000`. Leave Google and OpenAI values empty for initial testing. `.env.local` is ignored by Git; do not share or commit it.
 7. Install dependencies and start the application:
 
    ```sh
@@ -56,7 +56,8 @@ All names are listed without credentials in [`.env.example`](./.env.example):
 | Variable | Purpose |
 | --- | --- |
 | `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL; required. |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase publishable or legacy anon key; required. |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Supabase publishable or legacy anon key; required unless `NEXT_PUBLIC_SUPABASE_ANON_KEY` is set. |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Alternative public key variable; takes precedence when both are set. |
 | `SUPABASE_SERVICE_ROLE_KEY` | Required server-only Supabase service-role key; bypasses RLS. Never expose to clients. |
 | `NEXT_PUBLIC_SITE_URL` | Application origin used for authentication redirects; defaults to `http://localhost:3000`. |
 | `OPENAI_API_KEY` | Optional server-side key for AI drafts. |
