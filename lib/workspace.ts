@@ -1,4 +1,4 @@
-import type { User } from "@supabase/supabase-js";
+import { isAuthSessionMissingError, type User } from "@supabase/supabase-js";
 import { isLocale, type Locale } from "@/lib/i18n/messages";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
 
@@ -24,7 +24,7 @@ export async function getWorkspaceContext(): Promise<WorkspaceContext | null> {
     error: userError,
   } = await supabase.auth.getUser();
 
-  if (userError) {
+  if (userError && !isAuthSessionMissingError(userError)) {
     throw userError;
   }
   if (!user) {

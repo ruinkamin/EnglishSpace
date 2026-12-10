@@ -9,8 +9,10 @@ import {
   getGoogleCalendarConnection,
   markGoogleCalendarSyncError,
   markGoogleCalendarSyncSuccess,
+  setGoogleLessonEvent,
   syncGoogleLessonEvent,
 } from "@/lib/google-calendar";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { getWorkspaceContext, requireTutor } from "@/lib/workspace";
 
 function text(data: FormData, key: string, label: string, maxLength = 1000) {
@@ -111,13 +113,7 @@ async function removeLessonCalendarEvent(
   }
   try {
     await deleteGoogleLessonEvent(current, lesson.google_event_id, lesson.google_calendar_id);
-    const { error } = await current.supabase.from("lessons")
-      .update({ google_event_id: null, google_calendar_id: null })
-      .eq("id", lesson.id)
-      .eq("workspace_id", current.workspaceId);
-    if (error) {
-      throw error;
-    }
+    await setGoogleLessonEvent(current, lesson.id, null, null);
     await markGoogleCalendarSyncSuccess(current);
     return undefined;
   } catch (error) {
@@ -298,21 +294,23 @@ export async function createLessonAction(data: FormData): Promise<ActionResult> 
     if (!student) {
       throw new Error("Ученик не найден в вашем пространстве.");
     }
-    await ensureGoogleTimeIsFree(current, startsAt, endsAt);
-    const { data: lesson, error } = await current.supabase.from("lessons").insert({
-      workspace_id: current.workspaceId,
-      student_id: studentId,
-      starts_at: startsAt,
-      ends_at: endsAt,
-      topic: optionalText(data, "topic", 300),
-      meeting_url: optionalText(data, "meeting_url", 1000) || null,
-      created_by: current.user.id,
-    }).select("id").single();
+    const snapshot = await ensureGoogleTimeIsFree(current, startsAt, endsAt);
+    const { data: lessonId, error } = await createSupabaseAdminClient().rpc("server_create_lesson", {
+      target_workspace: current.workspaceId,
+      actor: current.user.id,
+      target_student: studentId,
+      target_start: startsAt,
+      target_end: endsAt,
+      target_topic: optionalText(data, "topic", 300),
+      target_meeting_url: optionalText(data, "meeting_url", 1000) || null,
+      expected_tutor: snapshot?.tutorId ?? null,
+      expected_updated_at: snapshot?.updatedAt ?? null,
+    });
     if (error) {
       throw error;
     }
     const warning = await syncLessonCalendar(current, {
-      id: lesson.id,
+      id: lessonId,
       starts_at: startsAt,
       ends_at: endsAt,
       topic: optionalText(data, "topic", 300),
@@ -333,7 +331,8 @@ export async function createBookingAction(data: FormData): Promise<ActionResult>
     }
     const startsAt = dateValue(data, "starts_at", "Дата и время");
     const { data: student, error: studentError } = await current.supabase
-      .from("students").select("id").eq("auth_user_id", current.user.id).maybeSingle();
+      .from("students").select("id").eq("auth_user_id", current.user.id)
+      .eq("workspace_id", current.workspaceId).maybeSingle();
     if (studentError) {
       throw studentError;
     }
@@ -346,16 +345,20 @@ export async function createBookingAction(data: FormData): Promise<ActionResult>
     if (settingsError) {
       throw settingsError;
     }
-    const minutes = settings?.lesson_minutes ?? 60;
+    if (!settings) {
+      throw new Error("Настройки занятия не найдены.");
+    }
+    const minutes = settings.lesson_minutes;
     const endsAt = new Date(new Date(startsAt).getTime() + minutes * 60_000).toISOString();
-    await ensureGoogleTimeIsFree(current, startsAt, endsAt);
-    const { error } = await current.supabase.from("bookings").insert({
-      workspace_id: current.workspaceId,
-      student_id: student.id,
-      starts_at: startsAt,
-      ends_at: endsAt,
-      status: "pending",
-      student_message: optionalText(data, "message", 1000),
+    const snapshot = await ensureGoogleTimeIsFree(current, startsAt, endsAt);
+    const { error } = await createSupabaseAdminClient().rpc("server_create_booking", {
+      target_workspace: current.workspaceId,
+      actor: current.user.id,
+      target_start: startsAt,
+      target_end: endsAt,
+      target_message: optionalText(data, "message", 1000),
+      expected_tutor: snapshot?.tutorId ?? null,
+      expected_updated_at: snapshot?.updatedAt ?? null,
     });
     if (error) {
       throw error;
@@ -386,8 +389,12 @@ export async function reviewBookingAction(data: FormData): Promise<ActionResult>
       if (!booking) {
         throw new Error("Заявка не найдена или уже обработана.");
       }
-      await ensureGoogleTimeIsFree(current, booking.starts_at, booking.ends_at);
-      const { error } = await current.supabase.rpc("approve_booking", { target_booking: id });
+      const snapshot = await ensureGoogleTimeIsFree(current, booking.starts_at, booking.ends_at);
+      const { error } = await createSupabaseAdminClient().rpc("server_review_booking", {
+        target_workspace: current.workspaceId, actor: current.user.id, target_booking: id,
+        decision, target_message: "", expected_tutor: snapshot?.tutorId ?? null,
+        expected_updated_at: snapshot?.updatedAt ?? null,
+      });
       if (error) {
         throw error;
       }
@@ -404,9 +411,11 @@ export async function reviewBookingAction(data: FormData): Promise<ActionResult>
       }
       warning = await syncLessonCalendar(current, lesson as LessonCalendarData);
     } else if (decision === "reject") {
-      const { error } = await current.supabase.from("bookings")
-        .update({ status: "rejected", tutor_message: optionalText(data, "message", 1000) })
-        .eq("id", id).eq("workspace_id", current.workspaceId).eq("status", "pending");
+      const { error } = await createSupabaseAdminClient().rpc("server_review_booking", {
+        target_workspace: current.workspaceId, actor: current.user.id, target_booking: id,
+        decision, target_message: optionalText(data, "message", 1000),
+        expected_tutor: null, expected_updated_at: null,
+      });
       if (error) {
         throw error;
       }
@@ -438,14 +447,18 @@ export async function requestLessonCancellationAction(data: FormData): Promise<A
       if (!lesson) {
         throw new Error("Занятие не найдено в вашем пространстве.");
       }
-      const { error } = await current.supabase.rpc("cancel_lesson", { target_lesson: lessonId });
+      const { error } = await createSupabaseAdminClient().rpc("server_change_lesson", {
+        target_workspace: current.workspaceId, actor: current.user.id,
+        target_lesson: lessonId, operation: "cancel",
+      });
       if (error) {
         throw error;
       }
       warning = await removeLessonCalendarEvent(current, lesson);
     } else {
       const { data: student, error: studentError } = await current.supabase.from("students")
-        .select("id").eq("auth_user_id", current.user.id).maybeSingle();
+        .select("id").eq("auth_user_id", current.user.id)
+        .eq("workspace_id", current.workspaceId).maybeSingle();
       if (studentError) {
         throw studentError;
       }
@@ -498,11 +511,16 @@ export async function rescheduleLessonAction(data: FormData): Promise<ActionResu
     const ignoredEventId = connection?.selected_calendar_id === lesson.google_calendar_id
       ? lesson.google_event_id
       : null;
-    await ensureGoogleTimeIsFree(current, startsAt, endsAt, ignoredEventId);
-    const { error } = await current.supabase.rpc("reschedule_lesson", {
+    const snapshot = await ensureGoogleTimeIsFree(current, startsAt, endsAt, ignoredEventId);
+    const { error } = await createSupabaseAdminClient().rpc("server_change_lesson", {
+      target_workspace: current.workspaceId,
+      actor: current.user.id,
       target_lesson: lessonId,
-      new_starts_at: startsAt,
-      new_ends_at: endsAt,
+      operation: "reschedule",
+      target_start: startsAt,
+      target_end: endsAt,
+      expected_tutor: snapshot?.tutorId ?? null,
+      expected_updated_at: snapshot?.updatedAt ?? null,
     });
     if (error) {
       throw error;
@@ -555,7 +573,9 @@ export async function reviewCancellationRequestAction(data: FormData): Promise<A
       }
       lessonToDelete = lesson;
     }
-    const { error } = await current.supabase.rpc("resolve_cancellation_request", {
+    const { error } = await createSupabaseAdminClient().rpc("server_resolve_cancellation", {
+      target_workspace: current.workspaceId,
+      actor: current.user.id,
       target_request: requestId,
       decision,
     });

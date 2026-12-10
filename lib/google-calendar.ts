@@ -1,6 +1,7 @@
 import "server-only";
 
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import type { WorkspaceContext } from "@/lib/workspace";
 
 export type GoogleCalendarItem = {
@@ -22,9 +23,10 @@ export type GoogleCalendarConnection = {
   last_error: string;
 };
 
-type GoogleCalendarOwner = Pick<WorkspaceContext, "supabase" | "workspaceId" | "timezone" | "role">;
+type GoogleCalendarOwner = Pick<WorkspaceContext, "supabase" | "workspaceId" | "timezone" | "role" | "user">;
 
 type GoogleCredential = {
+  tutor_user_id: string;
   access_token_ciphertext: string;
   refresh_token_ciphertext: string;
   token_expires_at: string;
@@ -32,7 +34,13 @@ type GoogleCredential = {
   selected_calendar_name: string;
   selected_calendar_can_write: boolean;
   connection_status: GoogleCalendarConnection["connection_status"];
+  connection_updated_at: string;
 };
+
+export type GoogleCalendarSnapshot = {
+  tutorId: string;
+  updatedAt: string;
+} | null;
 
 type GoogleTokenResponse = {
   access_token?: string;
@@ -127,24 +135,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 async function credentials(owner: GoogleCalendarOwner): Promise<GoogleCredential | null> {
-  const { data, error } = await owner.supabase.rpc("get_google_calendar_credentials", {
+  const { data, error } = await createSupabaseAdminClient().rpc("server_google_calendar_credentials", {
     target_workspace: owner.workspaceId,
+    actor: owner.user.id,
   });
   if (error) {
-    throw error;
+    throw new GoogleCalendarError("Google Calendar credentials could not be loaded.");
   }
   const row = Array.isArray(data) ? data[0] : data;
   if (!isRecord(row)) {
     return null;
   }
   if (
+    typeof row.tutor_user_id !== "string" ||
     typeof row.access_token_ciphertext !== "string" ||
     typeof row.refresh_token_ciphertext !== "string" ||
     typeof row.token_expires_at !== "string" ||
     typeof row.selected_calendar_id !== "string" ||
     typeof row.selected_calendar_name !== "string" ||
     typeof row.selected_calendar_can_write !== "boolean" ||
-    typeof row.connection_status !== "string"
+    typeof row.connection_status !== "string" ||
+    typeof row.connection_updated_at !== "string"
   ) {
     throw new Error("Google Calendar connection data is incomplete.");
   }
@@ -252,17 +263,24 @@ async function refreshGoogleToken(
     throw new GoogleCalendarError(message, response.status, revoked);
   }
 
-  if (owner.role === "tutor") {
-    const { error } = await owner.supabase.rpc("update_google_calendar_tokens", {
+  {
+    const { error } = await createSupabaseAdminClient().rpc("server_update_google_calendar_tokens", {
       target_workspace: owner.workspaceId,
-      target_access_token_ciphertext: encryptGoogleToken(payload.access_token),
-      target_refresh_token_ciphertext: stored.refresh_token_ciphertext,
-      target_token_expires_at: new Date(Date.now() + payload.expires_in * 1000).toISOString(),
+      actor: stored.tutor_user_id,
+      target_tutor: stored.tutor_user_id,
+      target_access_ciphertext: encryptGoogleToken(payload.access_token),
+      target_refresh_ciphertext: payload.refresh_token
+        ? encryptGoogleToken(payload.refresh_token) : stored.refresh_token_ciphertext,
+      target_expires_at: new Date(Date.now() + payload.expires_in * 1000).toISOString(),
+      expected_access_ciphertext: stored.access_token_ciphertext,
+      expected_updated_at: stored.connection_updated_at,
     });
     if (error) {
-      throw error;
+      throw new GoogleCalendarError("Google Calendar credentials could not be refreshed.");
     }
-    await updateSyncState(owner, "connected", "");
+    if (owner.role === "tutor") {
+      await updateSyncState(owner, "connected", "");
+    }
   }
   return payload.access_token;
 }
@@ -404,15 +422,16 @@ export async function saveGoogleOAuthConnection(
     refreshToken = decryptGoogleToken(stored.refresh_token_ciphertext);
   }
 
-  const { error } = await owner.supabase.rpc("save_google_calendar_connection", {
+  const { error } = await createSupabaseAdminClient().rpc("server_save_google_calendar_connection", {
     target_workspace: owner.workspaceId,
+    actor: owner.user.id,
     google_account_email: input.accountEmail,
-    selected_calendar_id: selected.id,
-    calendars: input.calendars,
-    access_token_ciphertext: encryptGoogleToken(input.accessToken),
-    refresh_token_ciphertext: encryptGoogleToken(refreshToken),
-    token_expires_at: new Date(Date.now() + input.expiresIn * 1000).toISOString(),
-    token_scopes: input.scopes,
+    target_calendar_id: selected.id,
+    target_calendars: input.calendars,
+    target_access_ciphertext: encryptGoogleToken(input.accessToken),
+    target_refresh_ciphertext: encryptGoogleToken(refreshToken),
+    target_expires_at: new Date(Date.now() + input.expiresIn * 1000).toISOString(),
+    target_scopes: input.scopes,
   });
   if (error) {
     throw error;
@@ -439,10 +458,14 @@ export async function getGoogleFreeBusy(
     }),
   });
   const selected = result.calendars?.[connection.selected_calendar_id];
-  if (!selected || selected.errors?.length) {
+  if (!selected || selected.errors?.length || !Array.isArray(selected.busy)
+    || selected.busy.some((period) =>
+      typeof period.start !== "string" || typeof period.end !== "string"
+      || !Number.isFinite(Date.parse(period.start)) || !Number.isFinite(Date.parse(period.end))
+      || Date.parse(period.end) <= Date.parse(period.start))) {
     throw new GoogleCalendarError("Google could not read busy periods for the selected calendar.");
   }
-  return selected.busy ?? [];
+  return selected.busy;
 }
 
 export async function ensureGoogleTimeIsFree(
@@ -450,10 +473,13 @@ export async function ensureGoogleTimeIsFree(
   start: string,
   end: string,
   excludeEventId?: string | null,
-) {
+): Promise<GoogleCalendarSnapshot> {
   const connection = await credentials(owner);
   if (!connection) {
-    return;
+    return null;
+  }
+  if (connection.connection_status !== "connected") {
+    throw new GoogleCalendarError("Google Calendar is unavailable. Reconnect or retry before booking.");
   }
 
   if (!excludeEventId) {
@@ -464,37 +490,40 @@ export async function ensureGoogleTimeIsFree(
     )) {
       throw new GoogleCalendarError("This time conflicts with an event on your Google Calendar.");
     }
-    return;
+  } else {
+    const url = new URL(
+      `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(connection.selected_calendar_id)}/events`,
+    );
+    url.searchParams.set("timeMin", start);
+    url.searchParams.set("timeMax", end);
+    url.searchParams.set("singleEvents", "true");
+    url.searchParams.set("maxResults", "2500");
+    let pageToken: string | undefined;
+    do {
+      if (pageToken) {
+        url.searchParams.set("pageToken", pageToken);
+      }
+      const result = await googleRequest<{
+        items?: Array<{ id?: string; status?: string; transparency?: string }>;
+        nextPageToken?: string;
+      }>(owner, url.toString());
+      if (!Array.isArray(result.items) || result.items.some((event) => !event.id)) {
+        throw new GoogleCalendarError("Google could not read calendar events.");
+      }
+      if (result.items.some((event) => event.id !== excludeEventId
+        && event.status !== "cancelled" && event.transparency !== "transparent")) {
+        throw new GoogleCalendarError("This time conflicts with another event on your Google Calendar.");
+      }
+      pageToken = result.nextPageToken;
+    } while (pageToken);
   }
-
-  const url = new URL(
-    `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(connection.selected_calendar_id)}/events`,
-  );
-  url.searchParams.set("timeMin", start);
-  url.searchParams.set("timeMax", end);
-  url.searchParams.set("singleEvents", "true");
-  url.searchParams.set("maxResults", "2500");
-  const result = await googleRequest<{
-    items?: Array<{
-      id?: string;
-      status?: string;
-      start?: { dateTime?: string; date?: string };
-      end?: { dateTime?: string; date?: string };
-    }>;
-  }>(owner, url.toString());
-  const conflict = (result.items ?? []).some((event) => {
-    if (!event.id || event.id === excludeEventId || event.status === "cancelled") {
-      return false;
-    }
-    const eventStart = event.start?.dateTime ?? event.start?.date;
-    const eventEnd = event.end?.dateTime ?? event.end?.date;
-    return Boolean(eventStart && eventEnd
-      && new Date(eventStart).getTime() < new Date(end).getTime()
-      && new Date(eventEnd).getTime() > new Date(start).getTime());
-  });
-  if (conflict) {
-    throw new GoogleCalendarError("This time conflicts with another event on your Google Calendar.");
+  const after = await credentials(owner);
+  if (!after || after.tutor_user_id !== connection.tutor_user_id
+    || after.connection_updated_at !== connection.connection_updated_at
+    || after.selected_calendar_id !== connection.selected_calendar_id) {
+    throw new GoogleCalendarError("Google Calendar changed during the check. Retry the request.");
   }
+  return { tutorId: connection.tutor_user_id, updatedAt: connection.connection_updated_at };
 }
 
 export type GoogleLessonDetails = {
@@ -612,16 +641,7 @@ export async function syncGoogleLessonEvent(
   if (!result.eventId || !result.calendarId) {
     throw new GoogleCalendarError("Google Calendar did not return an event ID.");
   }
-  const { error } = await owner.supabase.from("lessons")
-    .update({
-      google_event_id: result.eventId,
-      google_calendar_id: result.calendarId,
-    })
-    .eq("id", lesson.id)
-    .eq("workspace_id", owner.workspaceId);
-  if (error) {
-    throw error;
-  }
+  await setGoogleLessonEvent(owner, lesson.id, result.eventId, result.calendarId);
 
   if (
     existingEventId && existingCalendarId
@@ -637,12 +657,31 @@ export async function syncGoogleLessonEvent(
   };
 }
 
+export async function setGoogleLessonEvent(
+  owner: GoogleCalendarOwner,
+  lessonId: string,
+  eventId: string | null,
+  calendarId: string | null,
+) {
+  const { error } = await createSupabaseAdminClient().rpc("server_set_google_lesson_event", {
+    target_workspace: owner.workspaceId,
+    actor: owner.user.id,
+    target_lesson: lessonId,
+    target_event: eventId,
+    target_calendar: calendarId,
+  });
+  if (error) {
+    throw error;
+  }
+}
+
 export async function markGoogleCalendarSyncSuccess(owner: GoogleCalendarOwner) {
   await updateSyncState(owner, "connected", "", true);
 }
 
 export async function markGoogleCalendarSyncError(owner: GoogleCalendarOwner, error: unknown) {
-  const message = error instanceof Error ? error.message : "Google Calendar synchronization failed.";
+  const message = error instanceof GoogleCalendarError
+    ? error.message : "Google Calendar synchronization failed.";
   await updateSyncState(
     owner,
     error instanceof GoogleCalendarError && error.reauthorizationRequired

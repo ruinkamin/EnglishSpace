@@ -1,49 +1,72 @@
 # English Space
 
-English Space is a learning workspace for English tutors and their students. English is the default interface language; users can choose Ukrainian, Russian, German, Polish, or Spanish. The selected language is saved per account, while visitors without an account keep their choice locally. User-created content is not automatically translated.
+English Space is a learning workspace for English tutors and their students. The interface defaults to English and supports Ukrainian, Russian, German, Polish and Spanish. Language preferences are per account; user-created content is not automatically translated.
 
-The app includes invitations, lessons and booking requests, homework, vocabulary, payments, private tutor notes, reports, internal messages, and a private teaching-material library.
+## Status and safety
+
+**Use a new, disposable Supabase project for testing only. Do not deploy or store real student data yet.**
+
+The four migrations and representative authorization tests run against a temporary PostgreSQL 17 server with simulated Supabase Auth and Storage objects. They have not been tested against a real Supabase project and do not constitute a complete security audit.
+
+- Migration 004 moves encrypted Google tokens to a private schema, removes the client-accessible credential RPCs, and restricts credential and scheduling mutations to server-only functions. The server verifies the caller's membership, and scheduling functions recheck membership and serialize changes per workspace. The service-role key bypasses RLS and must remain exclusively on the trusted server.
+- Connected calendars fail closed if Google is unavailable or the connection changes during a check. External Google Calendar writes are not part of a PostgreSQL transaction: a Google event can still be added after a free/busy check and before a booking commits. Synchronization after a database commit can also fail and is reported as a warning.
+- Signed file URLs are bearer links valid for up to 10 minutes; previously issued links remain valid until expiry even if membership is revoked.
+- Real Supabase Auth, email delivery, Storage, deployed RLS, Google OAuth and multi-tutor synchronization have not been verified end to end. Test them with isolated accounts before production.
+
+Leave Google credentials unset and do not connect real Google accounts. The internal calendar works without a Google connection, but server-side booking operations require the test project's server-only service-role key.
 
 ## Requirements
 
-- Node.js 20.9 or newer
-- A Supabase project
-- Optional: an OpenAI API key for tutor-reviewed AI drafts
+- Node.js 20.9 or newer and npm.
+- A new Supabase project for testing.
+- Optional: an OpenAI API key for tutor-reviewed AI drafts. The provider receives submitted text or images.
 
-## Local setup
+## Supabase setup using the dashboard
 
-1. Install dependencies:
+These steps are for a **fresh, dedicated test project**. The combined script refuses to run when it detects existing users, public relations or non-extension functions, a private schema, the `workspace-files` bucket, or user-defined `auth.users` triggers. It is not an upgrade script and must not be used on a populated or shared project; existing users require a reviewed migration plan and a tested backup.
+
+1. In the [Supabase dashboard](https://supabase.com/dashboard), create a new project and wait until it is ready. Make sure the project selector shows this test project for every step below.
+2. Open **SQL Editor**, create a query, paste the complete contents of [`english_space_fresh_setup.sql`](./supabase/english_space_fresh_setup.sql), and run the entire file once. It contains migrations 001, 002, 003 and 004 unmodified and in order within one transaction. Migration 004 follows 003 immediately; never run 003 separately without 004. On error, stop and investigate rather than rerunning blindly. SQL Editor execution does not register Supabase CLI migration history; reconcile that history before using `supabase db push`.
+3. In **Table Editor**, confirm that tables such as `profiles`, `workspaces`, `workspace_members`, `students`, `lessons`, `bookings` and `google_calendar_connections` exist. In **Storage**, confirm that `workspace-files` exists and is **private**. Migration 001 creates the bucket, policies, indexes and triggers; do not create a public bucket. The bucket has a 20 MiB file limit and an allowlist of file types.
+4. In **Authentication → Sign In / Providers**, enable email/password sign-in. Under **Authentication → URL Configuration**, set the Site URL to `http://localhost:3000` for local testing and add `http://localhost:3000/auth/callback` to the redirect allowlist. If email confirmation is enabled, configure a suitable email delivery service and verify confirmation and password-reset emails; Supabase's default email service is restricted and is not intended for production. Open confirmation links in the browser that initiated signup.
+5. Copy the project URL and **publishable key** (or legacy **anon** key) from the project's **Connect** dialog or **Project Settings → API / API Keys**. These values are intended for browser use. Separately locate the test project's server-only **service_role** key. This key bypasses RLS: never share it, use it as the anon key, or put it in `NEXT_PUBLIC_*`.
+6. In the project directory, copy the example and edit the local file:
+
+   ```sh
+   cp .env.example .env.local
+   ```
+
+   Set `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` and the server-only `SUPABASE_SERVICE_ROLE_KEY` to the corresponding values from step 5. Keep `NEXT_PUBLIC_SITE_URL=http://localhost:3000`. Leave Google and OpenAI values empty for initial testing. `.env.local` is ignored by Git; do not share or commit it.
+7. Install dependencies and start the application:
 
    ```sh
    npm install
-   ```
-
-2. Copy `.env.example` to `.env.local` and set:
-
-   - `NEXT_PUBLIC_SUPABASE_URL`
-   - `NEXT_PUBLIC_SUPABASE_ANON_KEY`
-   - `NEXT_PUBLIC_SITE_URL=http://localhost:3000`
-
-   The Supabase anon/publishable key is intended for browser use. Never put a Supabase `service_role` key in this application.
-
-3. Apply [`supabase/migrations/202612090001_initial_schema.sql`](./supabase/migrations/202612090001_initial_schema.sql), [`supabase/migrations/202612090002_localization.sql`](./supabase/migrations/202612090002_localization.sql), and [`supabase/migrations/202612090003_google_calendar_oauth.sql`](./supabase/migrations/202612090003_google_calendar_oauth.sql) in order in the Supabase SQL Editor, or link the Supabase CLI to the project and run `supabase db push`. The migrations create the schema, access policies, private Storage bucket, signup triggers, localization fields, and tutor-owned Google Calendar connection storage.
-
-4. In Supabase Authentication settings, enable the email/password provider. Add `http://localhost:3000/auth/callback` and your deployed `/auth/callback` URL to the allowed redirect URLs, and set the corresponding site URL.
-
-5. Start the app:
-
-   ```sh
    npm run dev
    ```
 
-   The tutor signup flow creates a workspace. Students join through a time-limited invitation link/code created by a tutor.
+   Open `http://localhost:3000`. Register a test tutor; signup creates an internal workspace and membership automatically. Create a test student and invitation from that tutor account, then register the student with the invitation using the intended email address. With email confirmation enabled, complete it before signing in.
+8. Create a second test tutor and student. Verify each tutor sees only their own records; students see only their own lessons, homework and assigned files; private notes remain tutor-only; and unassigned files cannot be downloaded. Exercise invite expiry, booking availability, storage uploads, confirmation and password reset. Test direct database API access as well as the UI. Investigate any unexpected access before using real data.
 
-## Optional integrations
+For any future non-local environment, set its `NEXT_PUBLIC_SITE_URL` to the actual HTTPS origin and separately add its exact `/auth/callback` URL to the Supabase redirect allowlist. Configure production email, backups, restore testing and security review before launch.
 
-- **Google Calendar:** configure `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, and `APP_ENCRYPTION_KEY` on the server. Create a Google OAuth web client, enable the Google Calendar API, and add the exact callback URI (`/api/integrations/google/callback`) to its authorized redirect URIs. Generate a 32-byte encryption key (for example, `openssl rand -base64 32`). Each tutor authorizes their own Google account, chooses a calendar in Settings, and can reconnect, disconnect, or retry synchronization independently. OAuth tokens are encrypted at rest and are never sent to client components. Students can book only during database-validated tutor availability and the server also checks that tutor's selected Google Calendar for busy periods. Google event writes are skipped for read-only calendars; the internal calendar remains available without Google.
-- **AI drafts:** set `OPENAI_API_KEY` and, optionally, `OPENAI_MODEL`. Enable AI in workspace settings and separately allow it on a student's profile before using a checker or transcript analysis. Responses are saved as tutor-only drafts for review; AI is not an authoritative grade. The configured provider receives the submitted text or image for processing.
+## Environment variables
 
-Keep all secret values in server-side environment configuration. Never commit `.env.local`.
+All names are listed without credentials in [`.env.example`](./.env.example):
+
+| Variable | Purpose |
+| --- | --- |
+| `NEXT_PUBLIC_SUPABASE_URL` | Supabase project URL; required. |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Supabase publishable or legacy anon key; required. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Required server-only Supabase service-role key; bypasses RLS. Never expose to clients. |
+| `NEXT_PUBLIC_SITE_URL` | Application origin used for authentication redirects; defaults to `http://localhost:3000`. |
+| `OPENAI_API_KEY` | Optional server-side key for AI drafts. |
+| `OPENAI_MODEL` | Optional AI model; defaults to `gpt-4.1-mini`. |
+| `GOOGLE_CLIENT_ID` | Google OAuth client ID; leave unset during initial testing. |
+| `GOOGLE_CLIENT_SECRET` | Server-only Google OAuth secret; leave unset during initial testing. |
+| `GOOGLE_REDIRECT_URI` | Google callback URI; defaults to `/api/integrations/google/callback` on the site origin. |
+| `APP_ENCRYPTION_KEY` | Server-only token encryption key; exactly 32 bytes encoded as base64 or 64 hexadecimal characters. |
+
+Google setup must not be used with real accounts yet. Later testing will require enabling the Google Calendar API, configuring the OAuth consent screen and test users as appropriate, and creating a web OAuth client with the exact callback URI, e.g. `http://localhost:3000/api/integrations/google/callback`. Generate a unique key locally with `openssl rand -base64 32`; store it securely and keep it stable across restarts. Losing or changing it makes existing encrypted tokens unreadable. Each tutor must authorize their own Google account; real OAuth has not yet been tested.
 
 ## Validation
 
@@ -51,6 +74,7 @@ Keep all secret values in server-side environment configuration. Never commit `.
 npm run lint
 npm run typecheck
 npm run build
+npm run test:security
 ```
 
-The migrations have not been applied to a live Supabase project as part of this source setup. Validate them in a disposable Supabase project before production use. Configure automated database and Storage backups and test a restore before storing real student data.
+The security suite starts an isolated PostgreSQL server using development dependencies, temporary files and a local port; it requires a supported platform and a non-root user. Its mocked Auth, Storage and Google responses cannot prove behavior of the hosted services.

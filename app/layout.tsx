@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { isAuthSessionMissingError } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { LocaleProvider } from "@/components/locale-provider";
 import { isLocale, localeTag, type Locale } from "@/lib/i18n/messages";
@@ -27,7 +28,7 @@ export default async function RootLayout({
         data: { user },
         error: userError,
       } = await supabase.auth.getUser();
-      if (userError) {
+      if (userError && !isAuthSessionMissingError(userError)) {
         throw userError;
       }
       if (user) {

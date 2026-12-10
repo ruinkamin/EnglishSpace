@@ -6,7 +6,8 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:security": "node --conditions=react-server --import tsx --test tests/*.test.mjs"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.7",
@@ -14,14 +15,17 @@
     "next": "^16.0.0",
     "openai": "^7.71.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "server-only": "^0.0.1"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
+    "embedded-postgres": "^17.12.0-beta.19",
     "eslint": "^9.39.5",
     "eslint-config-next": "^16.5.1",
+    "tsx": "^4.23.15",
     "typescript": "^5.9.0"
   }
 }

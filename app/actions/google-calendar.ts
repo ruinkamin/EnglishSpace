@@ -7,6 +7,7 @@ import {
   getGoogleCalendarConnection,
   markGoogleCalendarSyncError,
   markGoogleCalendarSyncSuccess,
+  setGoogleLessonEvent,
   syncGoogleLessonEvent,
 } from "@/lib/google-calendar";
 import { getWorkspaceContext, requireTutor } from "@/lib/workspace";
@@ -131,13 +132,7 @@ export async function syncGoogleCalendarAction(): Promise<ActionResult> {
           lesson.google_event_id,
           lesson.google_calendar_id,
         );
-        const { error } = await current.supabase.from("lessons")
-          .update({ google_event_id: null, google_calendar_id: null })
-          .eq("id", lesson.id)
-          .eq("workspace_id", current.workspaceId);
-        if (error) {
-          throw error;
-        }
+        await setGoogleLessonEvent(current, lesson.id, null, null);
         processed += 1;
       }
     } catch (error) {
