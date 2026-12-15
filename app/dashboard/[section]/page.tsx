@@ -88,13 +88,27 @@ export default async function DashboardSectionPage({
   let settings: DataRow | null = null;
   let googleConnection = null;
 
+  let schemaReady = true;
+
   if (section === "students") {
+    const baseColumns = "id, auth_user_id, student_code, full_name, email, english_level, learning_goals, ai_enabled, status, created_at";
+    // Migration 005 columns are optional until applied: fall back to the base
+    // columns instead of failing the whole page with a server error.
     const result = await supabase.from("students")
-      .select("id, auth_user_id, student_code, full_name, email, english_level, learning_goals, ai_enabled, status, created_at, lesson_price, lesson_minutes, needs_setup")
+      .select(`${baseColumns}, lesson_price, lesson_minutes, needs_setup`)
       .eq("workspace_id", workspaceId)
       .order("created_at", { ascending: false });
-    raise(result.error);
-    records = result.data ?? [];
+    if (result.error) {
+      schemaReady = false;
+      const fallback = await supabase.from("students")
+        .select(baseColumns)
+        .eq("workspace_id", workspaceId)
+        .order("created_at", { ascending: false });
+      raise(fallback.error);
+      records = fallback.data ?? [];
+    } else {
+      records = result.data ?? [];
+    }
 
     const notesResult = await supabase.from("student_private_notes")
       .select("id, student_id, body, created_at")
@@ -416,12 +430,16 @@ export default async function DashboardSectionPage({
   }
 
   if (section === "profile") {
-    const [profileResult, settingsResult, workspaceResult] = await Promise.all([
+    const [profileResult, settingsResult] = await Promise.all([
       supabase.from("profiles").select("*").eq("id", user.id).maybeSingle(),
       supabase.from("workspace_settings").select("*").eq("workspace_id", workspaceId).maybeSingle(),
-      supabase.from("workspaces").select("student_invite_code").eq("id", workspaceId).maybeSingle(),
     ]);
-    raise(profileResult.error ?? settingsResult.error ?? workspaceResult.error);
+    raise(profileResult.error ?? settingsResult.error);
+    // student_invite_code exists only after migration 005; tolerate its absence.
+    const workspaceResult = await supabase.from("workspaces").select("student_invite_code").eq("id", workspaceId).maybeSingle();
+    if (workspaceResult.error) {
+      schemaReady = false;
+    }
     teacherProfile = profileResult.data ? { ...profileResult.data, email: user.email ?? "" } : null;
     settings = settingsResult.data;
     inviteCode = String(workspaceResult.data?.student_invite_code ?? "");
@@ -447,6 +465,7 @@ export default async function DashboardSectionPage({
 
   return (
     <ModulePage
+      schemaReady={schemaReady}
       section={section}
       role={role}
       records={records}

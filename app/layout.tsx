@@ -3,6 +3,7 @@ import { isAuthSessionMissingError } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
 import { LocaleProvider } from "@/components/locale-provider";
 import { isLocale, localeTag, type Locale } from "@/lib/i18n/messages";
+import { isTheme, THEME_COOKIE, type Theme } from "@/lib/theme";
 import { createSupabaseServerClient, getSupabaseConfig } from "@/lib/supabase/server";
 import "./globals.css";
 
@@ -18,6 +19,8 @@ export default async function RootLayout({
 }>) {
   const cookieStore = await cookies();
   const cookieLocale = cookieStore.get("english-space-locale")?.value;
+  const cookieTheme = cookieStore.get(THEME_COOKIE)?.value;
+  const theme: Theme = isTheme(cookieTheme) ? cookieTheme : "light";
   let locale: Locale = isLocale(cookieLocale) ? cookieLocale : "en";
   let userId: string | null = null;
 
@@ -49,7 +52,7 @@ export default async function RootLayout({
   }
 
   return (
-    <html lang={localeTag(locale)}>
+    <html lang={localeTag(locale)} data-theme={theme} suppressHydrationWarning>
       <body>
         <LocaleProvider initialLocale={locale} userId={userId}>
           {children}

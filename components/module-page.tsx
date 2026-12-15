@@ -436,6 +436,7 @@ export function ModulePage({
   inviteCode = "",
   icalStatus = null,
   icalBusyPeriods = [],
+  schemaReady = true,
 }: {
   section: ModuleKey;
   role: WorkspaceRole;
@@ -454,10 +455,18 @@ export function ModulePage({
   inviteCode?: string;
   icalStatus?: Row | null;
   icalBusyPeriods?: { start: string; end: string }[];
+  schemaReady?: boolean;
 }) {
+  const { t } = useLocalizedText();
   return (
     <div className="module-page">
       <SectionHeader section={section} />
+      {!schemaReady && (
+        <section className="configuration-note" role="alert">
+          <strong>{t("schema.title")}</strong>
+          <p>{t("schema.hint")}</p>
+        </section>
+      )}
       {section === "students" && role === "tutor" && <StudentsModule records={records} />}
       {section === "calendar" && <CalendarModule role={role} records={records} students={students} availability={availability ?? []} blockedPeriods={blockedPeriods} icalBusyPeriods={icalBusyPeriods} />}
       {section === "lessons" && <LessonsModule role={role} records={records} attendanceRecords={attendanceRecords} aiReports={aiReports} />}
@@ -1555,6 +1564,7 @@ function ProfileModule({
             student_levels: value(profile ?? {}, "student_levels"),
             default_price: value(settings ?? {}, "price_per_lesson") || "0",
             currency: normalizeCurrency(value(settings ?? {}, "currency")),
+            lesson_minutes: value(settings ?? {}, "lesson_minutes"),
           }}
           fields={[
             { name: "first_name", label: "profile.firstName", required: true },
@@ -1566,18 +1576,30 @@ function ProfileModule({
             { name: "student_levels", label: "profile.studentLevels" },
             { name: "default_price", label: "profile.defaultPrice", type: "number", min: 0, step: 0.01, required: true },
             { name: "currency", label: "profile.currency", type: "select", required: true, options: currencyOptions },
+            { name: "lesson_minutes", label: "field.lessonMinutes", type: "number", min: 15, max: 240, step: 5 },
           ]}
         />
         <p className="field-hint">{t("profile.emailHint")}</p>
       </section>
-      <section className="panel">
-        <h2>{t("profile.inviteCode")}</h2>
-        <p>{t("profile.inviteHint")}</p>
+      <section className="panel invite-panel">
+        <h2>{t("profile.inviteTitle")}</h2>
+        <p>{t("profile.inviteTitleHint")}</p>
+        <p className="eyebrow">{t("profile.inviteCode")}</p>
         <div className="invite-code-row">
           <code>{inviteCode || "—"}</code>
           {inviteCode ? <CopyCodeButton code={inviteCode} /> : null}
         </div>
-        <DataForm action={generateTeacherInviteCodeAction} students={[]} buttonLabel="profile.generateCode" fields={[]} />
+        {inviteCode ? (
+          <ActionButton
+            label="profile.regenerate"
+            action={generateTeacherInviteCodeAction}
+            data={{}}
+            confirmMessage="profile.regenerateConfirm"
+            secondary
+          />
+        ) : (
+          <ActionButton label="profile.generateCode" action={generateTeacherInviteCodeAction} data={{}} />
+        )}
       </section>
     </div>
   );

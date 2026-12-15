@@ -2879,3 +2879,242 @@ textarea {
 .teacher-photo{width:96px;height:96px;object-fit:cover;border-radius:50%;margin-bottom:.75rem}
 .invite-code-row{display:flex;gap:.75rem;align-items:center;margin:.5rem 0 1rem}
 .invite-code-row code{font-size:1.25rem;font-weight:700;letter-spacing:.1em}
+/* ---------------------------------------------------------------------------
+   Appearance themes: light (default), semi-dark, dark.
+   Persisted by the english-space-theme cookie, applied via html[data-theme].
+--------------------------------------------------------------------------- */
+
+html[data-theme="semi-dark"] {
+  color-scheme: dark;
+  --ink: #e7e5f0;
+  --muted: #a9a6b6;
+  --purple: #9d8ae8;
+  --purple-soft: #2e2b3c;
+  --purple-deep: #bba9f3;
+  --blue-soft: #2b313d;
+  --blue-text: #9fbedb;
+  --line: #3a3745;
+  --surface: #26232e;
+  --canvas: #1b1922;
+  --shadow-soft: 0 8px 24px rgb(0 0 0 / 32%);
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --ink: #ecebf4;
+  --muted: #9491a3;
+  --purple: #a192ef;
+  --purple-soft: #221f2e;
+  --purple-deep: #c5b8ff;
+  --blue-soft: #1e2531;
+  --blue-text: #93b7d6;
+  --line: #2c2a35;
+  --surface: #141218;
+  --canvas: #0c0b10;
+  --shadow-soft: 0 8px 24px rgb(0 0 0 / 45%);
+}
+
+html[data-theme="semi-dark"] body,
+html[data-theme="dark"] body {
+  background: var(--canvas);
+  color: var(--ink);
+}
+
+/* Surfaces that were painted white/light directly. */
+html[data-theme="semi-dark"] .panel,
+html[data-theme="semi-dark"] .metric-card,
+html[data-theme="semi-dark"] .setup-card,
+html[data-theme="semi-dark"] .calendar-frame,
+html[data-theme="semi-dark"] .module-field input,
+html[data-theme="semi-dark"] .module-field select,
+html[data-theme="semi-dark"] .module-form textarea,
+html[data-theme="semi-dark"] .language-selector select,
+html[data-theme="semi-dark"] .ai-tool,
+html[data-theme="semi-dark"] .ai-report-card,
+html[data-theme="semi-dark"] .record-card,
+html[data-theme="semi-dark"] .vocabulary-card,
+html[data-theme="semi-dark"] .message-card,
+html[data-theme="semi-dark"] .empty-state {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+html[data-theme="dark"] .panel,
+html[data-theme="dark"] .metric-card,
+html[data-theme="dark"] .setup-card,
+html[data-theme="dark"] .calendar-frame,
+html[data-theme="dark"] .module-field input,
+html[data-theme="dark"] .module-field select,
+html[data-theme="dark"] .module-form textarea,
+html[data-theme="dark"] .language-selector select,
+html[data-theme="dark"] .ai-tool,
+html[data-theme="dark"] .ai-report-card,
+html[data-theme="dark"] .record-card,
+html[data-theme="dark"] .vocabulary-card,
+html[data-theme="dark"] .message-card,
+html[data-theme="dark"] .empty-state {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+html[data-theme="semi-dark"] .dashboard-sidebar,
+html[data-theme="semi-dark"] .sidebar,
+html[data-theme="semi-dark"] .topbar,
+html[data-theme="dark"] .dashboard-sidebar,
+html[data-theme="dark"] .sidebar,
+html[data-theme="dark"] .topbar {
+  background: var(--surface);
+  border-color: var(--line);
+}
+
+html[data-theme="semi-dark"] .nav-item,
+html[data-theme="dark"] .nav-item {
+  color: var(--muted);
+}
+
+html[data-theme="semi-dark"] .nav-item.active,
+html[data-theme="dark"] .nav-item.active {
+  background: var(--purple-soft);
+  color: var(--ink);
+}
+
+html[data-theme="semi-dark"] .brand,
+html[data-theme="dark"] .brand,
+html[data-theme="semi-dark"] .module-page h1,
+html[data-theme="dark"] .module-page h1,
+html[data-theme="semi-dark"] .panel h2,
+html[data-theme="dark"] .panel h2,
+html[data-theme="semi-dark"] .record-main strong,
+html[data-theme="dark"] .record-main strong,
+html[data-theme="semi-dark"] .empty-state strong,
+html[data-theme="dark"] .empty-state strong,
+html[data-theme="semi-dark"] .message-card strong,
+html[data-theme="dark"] .message-card strong {
+  color: var(--ink);
+}
+
+html[data-theme="semi-dark"] .configuration-note,
+html[data-theme="dark"] .configuration-note {
+  background: var(--purple-soft);
+  color: var(--ink);
+  border-color: var(--line);
+}
+
+html[data-theme="semi-dark"] .form-feedback.success,
+html[data-theme="dark"] .form-feedback.success {
+  background: var(--blue-soft);
+  color: var(--blue-text);
+}
+
+html[data-theme="semi-dark"] .form-feedback.warning,
+html[data-theme="dark"] .form-feedback.warning {
+  background: var(--purple-soft);
+  color: var(--ink);
+}
+
+html[data-theme="semi-dark"] .field-hint,
+html[data-theme="semi-dark"] .module-help,
+html[data-theme="dark"] .field-hint,
+html[data-theme="dark"] .module-help {
+  color: var(--muted);
+}
+
+html[data-theme="semi-dark"] .month-cell,
+html[data-theme="dark"] .month-cell {
+  background: var(--surface);
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+html[data-theme="semi-dark"] .month-cell.has-lesson,
+html[data-theme="dark"] .month-cell.has-lesson {
+  background: linear-gradient(135deg, var(--purple-soft), var(--blue-soft));
+}
+
+html[data-theme="semi-dark"] .badge,
+html[data-theme="dark"] .badge {
+  background: var(--purple-soft);
+  color: var(--purple-deep);
+}
+
+.theme-selector {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.invite-panel .invite-code-row code {
+  font-size: 1.35rem;
+  letter-spacing: 0.08em;
+}
+
+html[data-theme="semi-dark"] .google-link,
+html[data-theme="semi-dark"] .sync-status,
+html[data-theme="semi-dark"] .secondary-button,
+html[data-theme="semi-dark"] .status-tag,
+html[data-theme="semi-dark"] .status-tag.muted,
+html[data-theme="semi-dark"] .empty-icon,
+html[data-theme="semi-dark"] .feedback-note,
+html[data-theme="semi-dark"] .private-note-list p,
+html[data-theme="semi-dark"] .attendance-square,
+html[data-theme="semi-dark"] .connection-status,
+html[data-theme="semi-dark"] .setup-notice,
+html[data-theme="semi-dark"] .setup-page,
+html[data-theme="semi-dark"] .icon-button:hover,
+html[data-theme="dark"] .google-link,
+html[data-theme="dark"] .sync-status,
+html[data-theme="dark"] .secondary-button,
+html[data-theme="dark"] .status-tag,
+html[data-theme="dark"] .status-tag.muted,
+html[data-theme="dark"] .empty-icon,
+html[data-theme="dark"] .feedback-note,
+html[data-theme="dark"] .private-note-list p,
+html[data-theme="dark"] .attendance-square,
+html[data-theme="dark"] .connection-status,
+html[data-theme="dark"] .setup-notice,
+html[data-theme="dark"] .setup-page,
+html[data-theme="dark"] .icon-button:hover {
+  background: var(--purple-soft);
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+html[data-theme="semi-dark"] input,
+html[data-theme="semi-dark"] select,
+html[data-theme="semi-dark"] textarea,
+html[data-theme="dark"] input,
+html[data-theme="dark"] select,
+html[data-theme="dark"] textarea {
+  background-color: var(--surface);
+  border-color: var(--line);
+  color: var(--ink);
+}
+
+html[data-theme="semi-dark"] .setup-card pre,
+html[data-theme="semi-dark"] .ai-report-card pre,
+html[data-theme="dark"] .setup-card pre,
+html[data-theme="dark"] .ai-report-card pre {
+  background: var(--canvas);
+  color: var(--ink);
+}
+
+html[data-theme="semi-dark"] .calendar-view-switch,
+html[data-theme="dark"] .calendar-view-switch {
+  background: var(--purple-soft);
+  border-color: var(--line);
+}
+
+html[data-theme="semi-dark"] .calendar-view-switch a.selected,
+html[data-theme="dark"] .calendar-view-switch a.selected {
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.dashboard-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}

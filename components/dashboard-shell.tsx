@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { signOutAction } from "@/app/actions/auth";
 import { LanguageSelector, useI18n } from "@/components/locale-provider";
+import { ThemeSelector } from "@/components/theme-selector";
 import type { WorkspaceRole } from "@/lib/workspace";
 
 const tutorLinks = [
@@ -91,7 +92,7 @@ export function DashboardShell({
         </div>
       </aside>
       <main className="dashboard-content">
-        <div className="dashboard-toolbar"><LanguageSelector /></div>
+        <div className="dashboard-toolbar"><ThemeSelector /><LanguageSelector /></div>
         {children}
       </main>
     </div>

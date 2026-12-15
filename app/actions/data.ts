@@ -335,9 +335,15 @@ export async function createBookingAction(data: FormData): Promise<ActionResult>
       throw new Error("Запросить занятие может только ученик.");
     }
     const startsAt = dateValue(data, "starts_at", "Дата и время");
-    const { data: student, error: studentError } = await current.supabase
+    let { data: student, error: studentError } = await current.supabase
       .from("students").select("id, lesson_minutes").eq("auth_user_id", current.user.id)
       .eq("workspace_id", current.workspaceId).maybeSingle();
+    if (studentError) {
+      // lesson_minutes exists only after migration 005; retry with base columns.
+      ({ data: student, error: studentError } = await current.supabase
+        .from("students").select("id").eq("auth_user_id", current.user.id)
+        .eq("workspace_id", current.workspaceId).maybeSingle());
+    }
     if (studentError) {
       throw studentError;
     }
@@ -353,7 +359,7 @@ export async function createBookingAction(data: FormData): Promise<ActionResult>
     if (!settings) {
       throw new Error("Настройки занятия не найдены.");
     }
-    const minutes = student.lesson_minutes ?? settings.lesson_minutes;
+    const minutes = (student as { lesson_minutes?: number | null }).lesson_minutes ?? settings.lesson_minutes;
     const endsAt = new Date(new Date(startsAt).getTime() + minutes * 60_000).toISOString();
     const snapshot = await ensureGoogleTimeIsFree(current, startsAt, endsAt);
     if (await isExternallyBusy(current.workspaceId, startsAt, endsAt)) {
@@ -1101,19 +1107,31 @@ export async function updateStudentAction(data: FormData): Promise<ActionResult>
     if (lessonMinutes !== null && (!Number.isInteger(lessonMinutes) || lessonMinutes < 15 || lessonMinutes > 240)) {
       throw new Error("Длительность занятия — целое число от 15 до 240 минут.");
     }
-    const { error } = await current.supabase.from("students").update({
+    const baseUpdate = {
       full_name: text(data, "full_name", "Имя ученика", 160),
       email: optionalText(data, "email", 254) || null,
       english_level: level,
       learning_goals: optionalText(data, "learning_goals", 2000),
+      updated_at: new Date().toISOString(),
+    };
+    let { error } = await current.supabase.from("students").update({
+      ...baseUpdate,
       lesson_price: lessonPrice,
       lesson_minutes: lessonMinutes,
       needs_setup: false,
-      updated_at: new Date().toISOString(),
     }).eq("id", studentId).eq("workspace_id", current.workspaceId);
+    let warning: string | undefined;
+    if (error) {
+      // Migration 005 columns missing: save the base fields, tell the teacher.
+      ({ error } = await current.supabase.from("students").update(baseUpdate)
+        .eq("id", studentId).eq("workspace_id", current.workspaceId));
+      if (!error) {
+        warning = "Профиль обновлён, но цена и длительность занятия требуют миграцию 005 в Supabase.";
+      }
+    }
     if (error) { throw error; }
     revalidatePath("/dashboard/students");
-    return { ok: true, message: "Профиль ученика обновлён." };
+    return { ok: true, message: "Профиль ученика обновлён.", ...(warning ? { warning } : {}) };
   });
 }
 
@@ -1277,18 +1295,33 @@ export async function saveTeacherProfileAction(data: FormData): Promise<ActionRe
     }
     const currency = normalizeCurrency(optionalText(data, "currency", 3));
     const email = optionalText(data, "email", 200).toLowerCase();
-    const { error } = await current.supabase.from("profiles").update({
+    let { error } = await current.supabase.from("profiles").update({
       full_name: fullName,
       bio: optionalText(data, "bio", 1000),
       teaching_languages: optionalText(data, "teaching_languages", 300),
       specialization: optionalText(data, "specialization", 300),
       student_levels: optionalText(data, "student_levels", 300),
     }).eq("id", current.user.id);
+    let profileWarning: string | undefined;
+    if (error) {
+      // Profile extra columns exist only after migration 005: save the name.
+      ({ error } = await current.supabase.from("profiles")
+        .update({ full_name: fullName }).eq("id", current.user.id));
+      if (!error) {
+        profileWarning = "Имя сохранено; остальные поля профиля требуют миграцию 005 в Supabase.";
+      }
+    }
     if (error) {
       throw error;
     }
+    const durationRaw = optionalText(data, "lesson_minutes", 10);
+    const duration = durationRaw === "" ? null : Number(durationRaw);
+    if (duration !== null && (!Number.isInteger(duration) || duration < 15 || duration > 240)) {
+      throw new Error("Длительность занятия — целое число от 15 до 240 минут.");
+    }
     await current.supabase.from("workspace_settings")
-      .update({ price_per_lesson: price, currency }).eq("workspace_id", current.workspaceId);
+      .update({ price_per_lesson: price, currency, ...(duration !== null ? { lesson_minutes: duration } : {}) })
+      .eq("workspace_id", current.workspaceId);
     await current.supabase.from("workspaces").update({ currency }).eq("id", current.workspaceId);
     let warning: string | undefined;
     if (email && email !== (current.user.email ?? "").toLowerCase()) {
@@ -1298,7 +1331,8 @@ export async function saveTeacherProfileAction(data: FormData): Promise<ActionRe
       }
     }
     revalidatePath("/dashboard/profile");
-    return { ok: true, message: "Профиль сохранён.", ...(warning ? { warning } : {}) };
+    const combinedWarning = [profileWarning, warning].filter(Boolean).join(" ");
+    return { ok: true, message: "Профиль сохранён.", ...(combinedWarning ? { warning: combinedWarning } : {}) };
   });
 }
 
