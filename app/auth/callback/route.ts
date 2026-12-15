@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { linkStudentCard } from "@/app/actions/auth";
 
 export async function GET(request: NextRequest) {
   const code = request.nextUrl.searchParams.get("code");
@@ -16,6 +17,10 @@ export async function GET(request: NextRequest) {
     }
     const { error } = await supabase.auth.exchangeCodeForSession(code);
     if (!error) {
+      const { data } = await supabase.auth.getUser();
+      if (data.user) {
+        await linkStudentCard(supabase, data.user);
+      }
       return NextResponse.redirect(next);
     }
   }

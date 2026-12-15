@@ -3264,3 +3264,24 @@ html[data-theme="dark"] .calendar-view-switch a.selected {
 .timetable td.tt-past { background: transparent; color: #999; }
 .tt-legend { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0; font-size: 12px; }
 .tt-legend .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 4px; vertical-align: middle; border: 1px solid #bbb; }
+
+/* --- Messenger layout + unified spacing (2026-12) --- */
+.chat-layout { grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); }
+.chat-panel { display: flex; flex-direction: column; max-height: calc(100vh - 180px); }
+.chat-thread { flex: 1; overflow-y: auto; min-height: 240px; padding-right: 0.25rem; }
+.chat-send-form { border-top: 1px solid var(--border, #e3e3ee); padding-top: 0.8rem; }
+.chat-back { display: none; }
+.notification-link { display: block; color: inherit; text-decoration: none; }
+.notification-link:hover strong { text-decoration: underline; }
+.panel { border-radius: 16px; }
+.panel-heading h2 { font-size: 1.15rem; }
+.module-form input, .module-form select, .module-form textarea, .auth-page input, .auth-page select { min-height: 40px; border-radius: 10px; }
+.primary-button, .ghost-button, .compact-button { min-height: 38px; border-radius: 10px; }
+@media (max-width: 860px) {
+  .chat-layout { grid-template-columns: minmax(0, 1fr); }
+  .chat-layout:not(.chat-open) .chat-panel { display: none; }
+  .chat-layout.chat-open .chat-dialogs-panel { display: none; }
+  .chat-back { display: inline-flex; }
+  .chat-panel { max-height: none; }
+  .chat-thread { max-height: 55vh; }
+}

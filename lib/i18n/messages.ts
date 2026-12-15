@@ -102,6 +102,7 @@ const messages = {
   "auth.workspaceName": ["Workspace name", "Назва простору", "Название пространства", "Name des Arbeitsbereichs", "Nazwa przestrzeni", "Nombre del espacio"],
   "auth.workspacePlaceholder": ["For example, English with Anna", "Наприклад, English with Anna", "Например, English with Anna", "Zum Beispiel: English mit Anna", "Na przykład: English with Anna", "Por ejemplo, English with Anna"],
   "auth.inviteCode": ["Invitation code", "Код запрошення", "Код приглашения", "Einladungscode", "Kod zaproszenia", "Código de invitación"],
+  "auth.studentCode": ["Student code (if your teacher gave you one)", "Код учня (якщо викладач надав)", "Код ученика (если преподаватель выдал)", "Schülercode (falls von der Lehrkraft erhalten)", "Kod ucznia (jeśli podał nauczyciel)", "Código de estudiante (si tu profesor te lo dio)"],
   "auth.email": ["Email address", "Електронна пошта", "Электронная почта", "E-Mail-Adresse", "Adres e-mail", "Correo electrónico"],
   "auth.password": ["Password", "Пароль", "Пароль", "Passwort", "Hasło", "Contraseña"],
   "auth.newPassword": ["New password", "Новий пароль", "Новый пароль", "Neues Passwort", "Nowe hasło", "Contraseña nueva"],
@@ -447,6 +448,7 @@ const messages = {
   "messages.internalOnly": ["These are in-app messages. Email and SMS delivery are not connected.", "Це внутрішні повідомлення. Надсилання email і SMS не підключене.", "Это внутренние сообщения кабинета; отправка email и SMS не подключена.", "Dies sind In-App-Nachrichten. E-Mail- und SMS-Versand sind nicht eingerichtet.", "To wiadomości w aplikacji. Wysyłka e-mail i SMS nie jest dostępna.", "Son mensajes internos. El envío por correo y SMS no está conectado."],
   "messages.you": ["You", "Ви", "Вы", "Sie", "Ty", "Tú"],
   "messages.participant": ["Participant", "Учасник", "Участник", "Teilnehmende Person", "Uczestnik", "Participante"],
+  "messages.back": ["Back", "Назад", "Назад", "Zurück", "Wstecz", "Atrás"],
   "messages.noSubject": ["Message", "Повідомлення", "Сообщение", "Nachricht", "Wiadomość", "Mensaje"],
 
   "notifications.latest": ["Latest notifications", "Останні сповіщення", "Последние уведомления", "Neueste Benachrichtigungen", "Najnowsze powiadomienia", "Notificaciones recientes"],

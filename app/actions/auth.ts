@@ -115,6 +115,7 @@ export async function signUpStudentAction(formData: FormData): Promise<ActionRes
     const email = required(formData.get("email"), "Электронная почта");
     const password = required(formData.get("password"), "Пароль");
     const inviteCode = required(formData.get("invite_code"), "Код приглашения");
+    const studentCode = String(formData.get("student_code") ?? "").trim().toUpperCase();
     if (password.length < 8) {
       throw new Error("Пароль должен содержать не менее 8 символов.");
     }
@@ -124,12 +125,15 @@ export async function signUpStudentAction(formData: FormData): Promise<ActionRes
       password,
       options: {
         emailRedirectTo: await authCallbackUrl(),
-        data: { full_name: fullName, role: "student", invite_code: inviteCode },
+        data: { full_name: fullName, role: "student", invite_code: inviteCode, student_code: studentCode || undefined },
       },
     });
 
     if (error) {
       return actionError(error);
+    }
+    if (data.session && data.user) {
+      await linkStudentCard(supabase, data.user);
     }
     return {
       ok: true,
@@ -218,5 +222,37 @@ export async function resendConfirmationAction(formData: FormData): Promise<Acti
     return { ok: true, message: "Письмо с подтверждением отправлено. Проверьте входящие и папку «Спам»." };
   } catch (error) {
     return actionError(error);
+  }
+}
+
+export async function linkStudentCard(
+  supabase: NonNullable<Awaited<ReturnType<typeof createSupabaseServerClient>>>,
+  user: { id: string; email?: string; user_metadata?: Record<string, unknown> },
+): Promise<void> {
+  const code = String(user.user_metadata?.student_code ?? "").trim().toUpperCase();
+  if (!code) return;
+  try {
+    const { data: card } = await supabase
+      .from("students")
+      .select("id, workspace_id, auth_user_id")
+      .eq("student_code", code)
+      .is("auth_user_id", null)
+      .maybeSingle();
+    if (!card) return;
+    await supabase.from("students")
+      .update({ auth_user_id: user.id, email: user.email ?? undefined })
+      .eq("id", card.id)
+      .is("auth_user_id", null);
+    const { data: member } = await supabase
+      .from("workspace_members")
+      .select("id")
+      .eq("user_id", user.id)
+      .maybeSingle();
+    if (!member) {
+      await supabase.from("workspace_members")
+        .insert({ user_id: user.id, workspace_id: card.workspace_id, role: "student" });
+    }
+  } catch {
+    // Linking is best-effort here; membership created by the DB trigger still applies.
   }
 }

@@ -169,7 +169,7 @@ export default async function DashboardSectionPage({
   }
 
   if (section === "calendar") {
-    const result = await supabase.from("lessons")
+    let result = await supabase.from("lessons")
       .select("id, starts_at, ends_at, topic, status, meeting_url, students(id, full_name), attendance(status)")
       .eq("workspace_id", workspaceId)
       .eq("status", "confirmed")
@@ -177,8 +177,19 @@ export default async function DashboardSectionPage({
       .gte("starts_at", new Date(Date.now() - 14 * 86_400_000).toISOString())
       .order("starts_at")
       .limit(200);
-    raise(result.error);
-    records = result.data ?? [];
+    if (result.error) {
+      console.error("calendar lessons load (with meeting_url)", result.error.message);
+      result = (await supabase.from("lessons")
+        .select("id, starts_at, ends_at, topic, status, students(id, full_name), attendance(status)")
+        .eq("workspace_id", workspaceId)
+        .eq("status", "confirmed")
+        // eslint-disable-next-line react-hooks/purity -- server component, query window start
+        .gte("starts_at", new Date(Date.now() - 14 * 86_400_000).toISOString())
+        .order("starts_at")
+        .limit(200)) as typeof result;
+      if (result.error) { console.error("calendar lessons load", result.error.message); }
+    }
+    records = result.error ? [] : result.data ?? [];
 
     const availabilityResult = await supabase.from("availability")
       .select("id, weekday, starts_at, ends_at, lesson_minutes, break_minutes")
@@ -186,8 +197,8 @@ export default async function DashboardSectionPage({
       .eq("is_enabled", true)
       .order("weekday")
       .order("starts_at");
-    raise(availabilityResult.error);
-    availability = availabilityResult.data ?? [];
+    if (availabilityResult.error) { console.error("availability load", availabilityResult.error.message); }
+    availability = availabilityResult.error ? [] : availabilityResult.data ?? [];
 
     if (tutor) {
       const blockedResult = await supabase.from("blocked_periods")
@@ -196,8 +207,8 @@ export default async function DashboardSectionPage({
         .gte("ends_at", new Date().toISOString())
         .order("starts_at")
         .limit(30);
-      raise(blockedResult.error);
-      blockedPeriods = blockedResult.data ?? [];
+      if (blockedResult.error) { console.error("blocked periods load", blockedResult.error.message); }
+      blockedPeriods = blockedResult.error ? [] : blockedResult.data ?? [];
     }
   }
 
@@ -216,13 +227,21 @@ export default async function DashboardSectionPage({
   }
 
   if (section === "lessons") {
-    const result = await supabase.from("lessons")
+    let result = await supabase.from("lessons")
       .select("id, starts_at, ends_at, topic, status, meeting_url, students(id, full_name), attendance(status, marked_at)")
       .eq("workspace_id", workspaceId)
       .order("starts_at", { ascending: false })
       .limit(100);
-    raise(result.error);
-    records = result.data ?? [];
+    if (result.error) {
+      console.error("lessons load (with meeting_url)", result.error.message);
+      result = (await supabase.from("lessons")
+        .select("id, starts_at, ends_at, topic, status, students(id, full_name), attendance(status, marked_at)")
+        .eq("workspace_id", workspaceId)
+        .order("starts_at", { ascending: false })
+        .limit(100)) as typeof result;
+      if (result.error) { console.error("lessons load", result.error.message); }
+    }
+    records = result.error ? [] : result.data ?? [];
 
     if (!tutor && studentId) {
       const attendanceResult = await supabase.from("attendance")
@@ -264,7 +283,8 @@ export default async function DashboardSectionPage({
           .order("created_at", { ascending: false })
           .limit(100),
       ]);
-      raise(bookingResult.error ?? cancellationResult.error);
+      if (bookingResult.error) { console.error("bookings load", bookingResult.error.message); }
+      if (cancellationResult.error) { console.error("cancellation requests load", cancellationResult.error.message); }
       records = [
         ...(bookingResult.data ?? []).map((booking) => ({ ...booking, record_type: "booking" })),
         ...(cancellationResult.data ?? []).map((request) => {
@@ -278,8 +298,8 @@ export default async function DashboardSectionPage({
       ];
     } else {
       const result = await query.eq("student_id", studentId ?? "");
-      raise(result.error);
-      records = result.data ?? [];
+      if (result.error) { console.error("student bookings load", result.error.message); }
+      records = result.error ? [] : result.data ?? [];
     }
   }
 
@@ -530,8 +550,8 @@ export default async function DashboardSectionPage({
       .or(`sender_id.eq.${user.id},recipient_id.eq.${user.id}`)
       .order("created_at", { ascending: true })
       .limit(300);
-    raise(result.error);
-    records = (result.data ?? []).map((message) => ({ ...message, current_user_id: user.id }));
+    if (result.error) { console.error("messages load", result.error.message); }
+    records = result.error ? [] : (result.data ?? []).map((message) => ({ ...message, current_user_id: user.id }));
     if (tutor) {
       const peopleResult = await supabase.from("students")
         .select("id, full_name, auth_user_id")
@@ -558,8 +578,8 @@ export default async function DashboardSectionPage({
       .eq("recipient_id", user.id)
       .order("created_at", { ascending: false })
       .limit(100);
-    raise(result.error);
-    records = result.data ?? [];
+    if (result.error) { console.error("notifications load", result.error.message); }
+    records = result.error ? [] : result.data ?? [];
   }
 
   if (section === "profile") {

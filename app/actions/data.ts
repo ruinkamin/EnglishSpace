@@ -145,14 +145,32 @@ export async function createStudentAction(data: FormData): Promise<ActionResult>
       throw new Error("Выберите корректный уровень английского.");
     }
 
-    const { error } = await current.supabase.from("students").insert({
+    const priceRaw = optionalText(data, "lesson_price", 30);
+    const lessonPrice = priceRaw === "" ? null : Number(priceRaw);
+    if (lessonPrice !== null && (!Number.isFinite(lessonPrice) || lessonPrice < 0)) {
+      throw new Error("Укажите корректную стоимость занятия.");
+    }
+    const minutesRaw = optionalText(data, "lesson_minutes", 10);
+    const lessonMinutes = minutesRaw === "" ? 60 : Number(minutesRaw);
+    if (!Number.isInteger(lessonMinutes) || lessonMinutes < 15 || lessonMinutes > 240) {
+      throw new Error("Длительность занятия — целое число от 15 до 240 минут.");
+    }
+    const perWeekRaw = optionalText(data, "lessons_per_week", 20);
+    const lessonsPerWeek = perWeekRaw && ["1", "2", "3", "4"].includes(perWeekRaw) ? Number(perWeekRaw) : null;
+    const row: Record<string, unknown> = {
       workspace_id: current.workspaceId,
       student_code: `STU-${randomUUID().slice(0, 8).toUpperCase()}`,
       full_name: fullName,
       email: email || null,
       english_level: englishLevel,
       learning_goals: optionalText(data, "learning_goals", 2000),
-    });
+    };
+    let { error } = await current.supabase.from("students")
+      .insert({ ...row, lesson_price: lessonPrice, lesson_minutes: lessonMinutes, lessons_per_week: lessonsPerWeek })
+      .select("id");
+    if (error && /lesson_price|lesson_minutes|lessons_per_week/.test(error.message)) {
+      ({ error } = await current.supabase.from("students").insert(row).select("id"));
+    }
     if (error) {
       throw error;
     }
@@ -1238,12 +1256,12 @@ export async function updateStudentAction(data: FormData): Promise<ActionResult>
         warning = "Частота занятий в неделю требует миграцию 007 в Supabase.";
       }
     }
-    if (error) {
-      // Migration 005 columns missing: save the base fields, tell the teacher.
+    if (error && /lesson_price|lesson_minutes|needs_setup/.test(error.message)) {
+      const columnError = error;
       ({ error } = await current.supabase.from("students").update(baseUpdate)
         .eq("id", studentId).eq("workspace_id", current.workspaceId));
       if (!error) {
-        warning = warning ?? "Профиль обновлён, но цена и длительность занятия требуют миграцию 005 в Supabase.";
+        warning = `Основные данные сохранены, но цена и длительность не записаны (Supabase: ${columnError.message})`;
       }
     }
     if (error) { throw error; }

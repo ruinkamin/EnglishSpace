@@ -53,17 +53,23 @@ export default async function StudentProfilePage({
   const { supabase, workspaceId } = current;
 
   const baseColumns = "id, auth_user_id, student_code, full_name, email, english_level, learning_goals, ai_enabled, status, created_at";
-  const fullResult = await supabase.from("students")
-    .select(`${baseColumns}, lesson_price, lesson_minutes, needs_setup, lessons_per_week, main_book_id, meeting_url`)
-    .eq("workspace_id", workspaceId).eq("id", id).maybeSingle();
+  const columnAttempts = [
+    `${baseColumns}, lesson_price, lesson_minutes, needs_setup, lessons_per_week, main_book_id, meeting_url`,
+    `${baseColumns}, lesson_price, lesson_minutes, needs_setup, lessons_per_week, main_book_id`,
+    `${baseColumns}, lesson_price, lesson_minutes, needs_setup, lessons_per_week`,
+    `${baseColumns}, lesson_price, lesson_minutes, needs_setup`,
+    baseColumns,
+  ];
   let student: Record<string, unknown> | null = null;
-  if (!fullResult.error) {
-    student = fullResult.data as Record<string, unknown> | null;
-  } else {
-    const baseResult = await supabase.from("students").select(baseColumns)
+  for (const columns of columnAttempts) {
+    const attempt = await supabase.from("students")
+      .select(columns)
       .eq("workspace_id", workspaceId).eq("id", id).maybeSingle();
-    if (baseResult.error) { console.error("student profile load", baseResult.error); }
-    student = baseResult.error ? null : baseResult.data as Record<string, unknown> | null;
+    if (!attempt.error) {
+      student = attempt.data as Record<string, unknown> | null;
+      break;
+    }
+    console.error("student profile load attempt failed", columns.slice(0, 40), attempt.error.message);
   }
   if (!student) {
     notFound();

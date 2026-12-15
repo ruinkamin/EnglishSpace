@@ -638,6 +638,9 @@ function StudentsModule({ records }: { records: Row[] }) {
             { name: "full_name", label: "field.name", required: true },
             { name: "email", label: "field.email", type: "email" },
             { name: "english_level", label: "field.level", type: "select", required: true, options: levelOptions },
+            { name: "lesson_price", label: "field.lessonPrice", type: "number", min: 0, step: 0.01 },
+            { name: "lesson_minutes", label: "field.lessonMinutes", type: "number", min: 15, max: 240 },
+            { name: "lessons_per_week", label: "student.lessonsPerWeek", type: "select", options: perWeekOptions },
             { name: "learning_goals", label: "field.learningGoals", type: "textarea" },
           ]}
         />
@@ -1767,6 +1770,8 @@ function MessagesModule({
   const { t, date, locale } = useLocalizedText();
   const router = useRouter();
   const [selected, setSelected] = useState("");
+  const [chatOpen, setChatOpen] = useState(false);
+  const threadRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const timer = setInterval(() => router.refresh(), 25000);
@@ -1786,6 +1791,10 @@ function MessagesModule({
   }, [selected, records, router]);
 
   const currentUserId = records.length ? value(records[0], "current_user_id") : "";
+  useEffect(() => {
+    const el = threadRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [selected, records.length]);
   type Party = { authId: string; studentId: string; name: string };
   const parties: Party[] = [];
   if (role === "tutor") {
@@ -1820,8 +1829,8 @@ function MessagesModule({
 
   let lastDay = "";
   return (
-    <div className="module-layout chat-layout">
-      <section className="panel">
+    <div className={`module-layout chat-layout${chatOpen ? " chat-open" : ""}`}>
+      <section className="panel chat-dialogs-panel">
         <div className="panel-heading"><div><h2>{t("module.messages.title")}</h2><p>{t("messages.private")}</p></div></div>
         <div className="chat-dialog-list">
           {parties.map((party) => {
@@ -1829,7 +1838,7 @@ function MessagesModule({
             const last = partyThread[partyThread.length - 1];
             const unread = unreadFor(party);
             return (
-              <button type="button" key={party.authId} className={`chat-dialog-item${active?.authId === party.authId ? " is-active" : ""}`} onClick={() => setSelected(party.authId)}>
+              <button type="button" key={party.authId} className={`chat-dialog-item${active?.authId === party.authId ? " is-active" : ""}`} onClick={() => { setSelected(party.authId); setChatOpen(true); }}>
                 <span className="avatar small">{party.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</span>
                 <span className="chat-dialog-main">
                   <strong>{party.name}{role === "tutor" && party.studentId ? <> · <Link href={`/dashboard/students/${party.studentId}`} onClick={(event) => event.stopPropagation()}>{t("student.openProfile")}</Link></> : null}</strong>
@@ -1845,8 +1854,11 @@ function MessagesModule({
         </div>
       </section>
       <section className="panel chat-panel module-main">
-        <div className="panel-heading"><div><h2>{active?.name}</h2><p>{t("messages.private")}</p></div></div>
-        <div className="chat-thread">
+        <div className="panel-heading chat-heading">
+          <button type="button" className="ghost-button chat-back" onClick={() => setChatOpen(false)}>← {t("messages.back")}</button>
+          <div><h2>{active?.name}</h2><p>{t("messages.private")}</p></div>
+        </div>
+        <div className="chat-thread" ref={threadRef}>
           {thread.length ? thread.map((message) => {
             const day = value(message, "created_at").slice(0, 10);
             const showDay = day !== lastDay;
@@ -1876,7 +1888,6 @@ function MessagesModule({
             className="chat-send-form"
             enterToSubmit
             fields={[
-              { name: "subject", label: "field.subject" },
               { name: "body", label: "field.message", type: "textarea", required: true },
             ]}
           />
@@ -1886,8 +1897,19 @@ function MessagesModule({
   );
 }
 
+function notificationHref(row: Row): string {
+  const signal = `${value(row, "kind")} ${value(row, "translation_key")}`.toLowerCase();
+  if (signal.includes("booking") || signal.includes("lesson.request") || signal.includes("cancellation")) return "/dashboard/bookings";
+  if (signal.includes("homework")) return "/dashboard/homework";
+  if (signal.includes("payment")) return "/dashboard/payments";
+  if (signal.includes("message")) return "/dashboard/messages";
+  if (signal.includes("announce")) return "/dashboard";
+  return "/dashboard/notifications";
+}
+
 function NotificationsModule({ records }: { records: Row[] }) {
   const { t, locale, date } = useLocalizedText();
+  const router = useRouter();
   return (
     <section className="panel">
       <div className="panel-heading"><div><h2>{t("notifications.latest")}</h2><p>{t("notifications.help")}</p></div></div>
@@ -1896,9 +1918,19 @@ function NotificationsModule({ records }: { records: Row[] }) {
           <article className={`notification-card${value(notification, "read_at") ? " is-read" : ""}`} key={value(notification, "id")}>
             <span className="notification-dot" />
             <div className="record-main">
-              <strong>{notificationText(locale, notification, "title")}</strong>
-              <p>{notificationText(locale, notification, "body")}</p>
-              <small>{date(value(notification, "created_at"))}</small>
+              <a
+                href={notificationHref(notification)}
+                className="notification-link"
+                onClick={() => {
+                  if (!value(notification, "read_at")) {
+                    void markNotificationReadAction(value(notification, "id")).then((res) => { if (res.ok) router.refresh(); });
+                  }
+                }}
+              >
+                <strong>{notificationText(locale, notification, "title")}</strong>
+                <p>{notificationText(locale, notification, "body")}</p>
+                <small>{date(value(notification, "created_at"))}</small>
+              </a>
             </div>
             {!value(notification, "read_at") && (
               <ActionButton

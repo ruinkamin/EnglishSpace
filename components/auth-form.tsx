@@ -92,10 +92,16 @@ export function AuthForm({
           </label>
         )}
         {mode === "student" && (
-          <label>
-            {t("auth.inviteCode")}
-            <input name="invite_code" required autoComplete="off" defaultValue={initialInviteCode} />
-          </label>
+          <>
+            <label>
+              {t("auth.inviteCode")}
+              <input name="invite_code" required autoComplete="off" defaultValue={initialInviteCode} />
+            </label>
+            <label>
+              {t("auth.studentCode")}
+              <input name="student_code" autoComplete="off" placeholder="STU-XXXXXXXX" />
+            </label>
+          </>
         )}
         {mode !== "reset" && (
           <label>
