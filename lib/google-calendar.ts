@@ -532,17 +532,32 @@ export type GoogleLessonDetails = {
   ends_at: string;
   topic: string;
   student_name: string;
+  student_id?: string;
+  student_code?: string;
 };
 
 function googleEventBody(owner: GoogleCalendarOwner, lesson: GoogleLessonDetails) {
+  const lines = [
+    lesson.student_name ? `English Space lesson with ${lesson.student_name}.` : "English Space lesson.",
+    lesson.topic ? `Topic: ${lesson.topic}` : null,
+    lesson.student_id ? `Student ID: ${lesson.student_id}` : null,
+    lesson.student_code ? `Student code: ${lesson.student_code}` : null,
+    `Lesson ID: ${lesson.id}`,
+  ].filter((line): line is string => Boolean(line));
   return {
-    summary: lesson.topic || "English Space lesson",
-    description: lesson.student_name
-      ? `English Space lesson with ${lesson.student_name}.`
-      : "English Space lesson.",
+    summary: lesson.student_name
+      ? `English lesson \u2014 ${lesson.student_name}`
+      : lesson.topic || "English Space lesson",
+    description: lines.join("\n"),
     start: { dateTime: lesson.starts_at, timeZone: owner.timezone },
     end: { dateTime: lesson.ends_at, timeZone: owner.timezone },
-    extendedProperties: { private: { englishSpaceLessonId: lesson.id } },
+    extendedProperties: {
+      private: {
+        englishSpaceLessonId: lesson.id,
+        englishSpaceStudentId: lesson.student_id ?? "",
+        englishSpaceStudentCode: lesson.student_code ?? "",
+      },
+    },
   };
 }
 
@@ -655,6 +670,78 @@ export async function syncGoogleLessonEvent(
     eventId: result.eventId,
     calendarId: result.calendarId,
   };
+}
+
+
+export type GoogleCalendarEventInfo = {
+  id: string;
+  summary: string;
+  description: string;
+  start: string | null;
+  end: string | null;
+  htmlLink: string | null;
+  lessonId: string | null;
+  studentId: string | null;
+  studentCode: string | null;
+  cancelled: boolean;
+};
+
+export function extractStudentCode(text: string | null | undefined): string | null {
+  if (!text) {
+    return null;
+  }
+  const match = text.match(/(?:student[ _-]?code|student id|studentin kodas)[:\s]*([A-Za-z0-9][A-Za-z0-9_-]{2,})/i);
+  return match ? match[1] : null;
+}
+
+export async function listGoogleCalendarEvents(
+  owner: GoogleCalendarOwner,
+  fromIso: string,
+  toIso: string,
+): Promise<GoogleCalendarEventInfo[]> {
+  const connection = await credentials(owner);
+  if (!connection) {
+    return [];
+  }
+  const params = new URLSearchParams({
+    timeMin: fromIso,
+    timeMax: toIso,
+    singleEvents: "true",
+    orderBy: "startTime",
+    maxResults: "500",
+    showDeleted: "true",
+  });
+  const result = await googleRequest<{
+    items?: Array<{
+      id?: string;
+      summary?: string;
+      description?: string;
+      status?: string;
+      htmlLink?: string;
+      start?: { dateTime?: string; date?: string };
+      end?: { dateTime?: string; date?: string };
+      extendedProperties?: { private?: Record<string, string> };
+    }>;
+  }>(owner, `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(connection.selected_calendar_id)}/events?${params.toString()}`);
+  return (result.items ?? [])
+    .filter((item) => typeof item.id === "string")
+    .map((item) => {
+      const priv = item.extendedProperties?.private ?? {};
+      const summary = item.summary ?? "";
+      const description = item.description ?? "";
+      return {
+        id: item.id as string,
+        summary,
+        description,
+        start: item.start?.dateTime ?? item.start?.date ?? null,
+        end: item.end?.dateTime ?? item.end?.date ?? null,
+        htmlLink: item.htmlLink ?? null,
+        lessonId: priv.englishSpaceLessonId || null,
+        studentId: priv.englishSpaceStudentId || null,
+        studentCode: priv.englishSpaceStudentCode || extractStudentCode(`${summary}\n${description}`),
+        cancelled: item.status === "cancelled",
+      };
+    });
 }
 
 export async function setGoogleLessonEvent(

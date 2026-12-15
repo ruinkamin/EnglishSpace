@@ -88,3 +88,29 @@ npm run test:security
 ```
 
 The security suite starts an isolated PostgreSQL server using development dependencies, temporary files and a local port; it requires a supported platform and a non-root user. Its mocked Auth, Storage and Google responses cannot prove behavior of the hosted services.
+
+
+## Google Calendar OAuth (full two-way sync)
+
+Lessons created or changed in English Space are created/updated in the tutor Google Calendar
+(title includes the student name; description stores Student/Lesson IDs and the student code;
+private extended properties keep englishSpaceLessonId / englishSpaceStudentId / englishSpaceStudentCode).
+Existing Google events can be linked by student code and start time from Settings.
+Changes made directly in Google Calendar for events created by English Space are pulled back
+with "Sync changes from Google". Embed/iCal remain view-only/busy import.
+
+Required Vercel Environment Variables (Production):
+- GOOGLE_CLIENT_ID
+- GOOGLE_CLIENT_SECRET
+- GOOGLE_TOKEN_ENCRYPTION_KEY (32-byte base64 key used for token encryption at rest)
+
+Google Cloud Console setup:
+1. Enable the Google Calendar API for the project.
+2. Configure the OAuth consent screen (external) and publish the app if required.
+3. Create an OAuth 2.0 Web application client.
+4. Add this exact Authorized redirect URI:
+   https://english-space-indol.vercel.app/api/integrations/google/callback
+   (for local development: http://localhost:3000/api/integrations/google/callback)
+5. Scopes requested by the app: calendar.calendarlist.readonly, calendar.events (read/write on the selected calendar).
+
+Never commit GOOGLE_CLIENT_SECRET or the encryption key to GitHub or client code.

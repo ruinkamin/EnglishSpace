@@ -4,7 +4,9 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import {
   disconnectGoogleCalendarAction,
+  linkExistingGoogleEventsAction,
   selectGoogleCalendarAction,
+  syncChangesFromGoogleAction,
   syncGoogleCalendarAction,
 } from "@/app/actions/google-calendar";
 import { useI18n } from "@/components/locale-provider";
@@ -23,6 +25,8 @@ const notices = new Set([
   "disconnected",
   "calendar_selected",
   "sync_complete",
+  "link_complete",
+  "changes_complete",
 ]);
 
 export function GoogleCalendarSettings({
@@ -50,6 +54,17 @@ export function GoogleCalendarSettings({
     if (status === "sync_complete") {
       return t("settings.google.notice.sync_complete", {
         count: Number(notice.data?.count ?? 0),
+      });
+    }
+    if (status === "link_complete") {
+      return t("settings.google.notice.link_complete", {
+        count: Number(notice.data?.count ?? 0),
+      });
+    }
+    if (status === "changes_complete") {
+      return t("settings.google.notice.changes_complete", {
+        count: Number(notice.data?.count ?? 0),
+        cancelled: Number(notice.data?.cancelled ?? 0),
       });
     }
     return status ? t(`settings.google.notice.${status}`) : "";
@@ -128,6 +143,22 @@ export function GoogleCalendarSettings({
                 onClick={() => void runAction(syncGoogleCalendarAction)}
               >
                 {pending ? t("settings.google.syncing") : t("settings.google.sync")}
+              </button>
+              <button
+                type="button"
+                className="secondary-button compact-button"
+                disabled={pending}
+                onClick={() => void runAction(linkExistingGoogleEventsAction)}
+              >
+                {t("settings.google.linkExisting")}
+              </button>
+              <button
+                type="button"
+                className="secondary-button compact-button"
+                disabled={pending}
+                onClick={() => void runAction(syncChangesFromGoogleAction)}
+              >
+                {t("settings.google.syncChanges")}
               </button>
             </div>
           </form>

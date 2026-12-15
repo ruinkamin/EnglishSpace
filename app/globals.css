@@ -3238,3 +3238,15 @@ html[data-theme="dark"] .calendar-view-switch a.selected {
   .chat-bubble { max-width: 92%; }
   .vocab-row { flex-wrap: wrap; }
 }
+.previous-lesson-backdrop{position:fixed;inset:0;background:rgba(15,10,40,.5);display:flex;align-items:center;justify-content:center;z-index:60;padding:16px}
+.previous-lesson-modal{background:#fff;color:#111;border-radius:16px;max-width:560px;width:100%;max-height:85vh;overflow:auto;padding:20px;box-shadow:0 20px 60px rgba(0,0,0,.35)}
+[data-theme="semi-dark"] .previous-lesson-modal,[data-theme="dark"] .previous-lesson-modal{background:#2a2438;color:#f2eefc}
+.previous-lesson-modal header{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px}
+.previous-lesson-modal h3{margin:14px 0 6px;font-size:15px}
+.previous-lesson-modal ul{margin:0;padding-left:18px}
+.lesson-actions{display:inline-flex;gap:8px;align-items:center;flex-wrap:wrap}
+.announcement-card{border:1px solid #d9d4f5;border-left:4px solid #7c5cff;border-radius:14px;padding:14px 16px;margin-bottom:12px;background:#fff}
+[data-theme="semi-dark"] .announcement-card,[data-theme="dark"] .announcement-card{background:#2a2438}
+.announcements-home{margin-bottom:16px}
+.announcement-recipients{display:grid;gap:6px;border:1px solid #ddd;border-radius:12px;padding:12px}
+.checkbox-row{display:flex;gap:8px;align-items:center}

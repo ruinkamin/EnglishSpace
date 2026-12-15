@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, useRef} from "react";
 import type { ActionResult } from "@/app/actions/auth";
 import { useI18n } from "@/components/locale-provider";
 import { translateActionText } from "@/lib/i18n/action-text";
@@ -21,6 +21,8 @@ import {
   deleteStudentAction,
   createHomeworkAction,
   createLessonAction,
+  createAnnouncementAction,
+  deleteAnnouncementAction,
   createMonthlyReportAction,
   createPaymentAction,
   createPrivateNoteAction,
@@ -82,6 +84,7 @@ export type ModuleKey =
   | "reports"
   | "messages"
   | "notifications"
+  | "announcements"
   | "settings"
   | "profile";
 
@@ -115,6 +118,7 @@ const headings: Record<ModuleKey, { title: string; eyebrow: string; description:
   reports: { title: "module.reports.title", eyebrow: "module.reports.eyebrow", description: "module.reports.description" },
   messages: { title: "module.messages.title", eyebrow: "module.messages.eyebrow", description: "module.messages.description" },
   notifications: { title: "module.notifications.title", eyebrow: "module.notifications.eyebrow", description: "module.notifications.description" },
+  announcements: { title: "module.announcements.title", eyebrow: "module.announcements.eyebrow", description: "module.announcements.description" },
   settings: { title: "module.settings.title", eyebrow: "module.settings.eyebrow", description: "module.settings.description" },
   profile: { title: "module.profile.title", eyebrow: "module.profile.eyebrow", description: "module.profile.description" },
 };
@@ -291,6 +295,7 @@ export function DataForm({
   className = "",
   hiddenFields = {},
   initialValues = {},
+  enterToSubmit = false,
 }: {
   fields: Field[];
   students: StudentOption[];
@@ -299,6 +304,7 @@ export function DataForm({
   className?: string;
   hiddenFields?: Record<string, string>;
   initialValues?: Record<string, string>;
+  enterToSubmit?: boolean;
 }) {
   const router = useRouter();
   const { t, tx } = useLocalizedText();
@@ -330,7 +336,13 @@ export function DataForm({
   }
 
   return (
-    <form className={`module-form ${className}`} onSubmit={submit}>
+    <form className={`module-form ${className}`} onSubmit={submit} onKeyDown={enterToSubmit ? (event) => {
+      const target = event.target as HTMLElement;
+      if (target.tagName === "TEXTAREA" && event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        event.currentTarget.requestSubmit();
+      }
+    } : undefined}>
       {Object.entries(hiddenFields).map(([name, item]) => <input type="hidden" name={name} value={item} key={name} />)}
       <FormFields
         fields={fields.map((field) => ({ ...field, defaultValue: field.defaultValue ?? initialValues[field.name] }))}
@@ -496,6 +508,7 @@ export function ModulePage({
       {section === "reports" && <ReportsModule role={role} records={records} students={students} />}
       {section === "messages" && <MessagesModule records={records} students={students} role={role} conversations={conversationStudents} />}
       {section === "notifications" && <NotificationsModule records={records} />}
+      {section === "announcements" && role === "tutor" && <AnnouncementsModule records={records} students={students} />}
       {section === "settings" && role === "tutor" && (
         <SettingsModule
           paymentDetails={paymentDetails}
@@ -692,7 +705,6 @@ function CalendarModule({
           </div>
         </section>
       )}
-      <MonthCalendar records={records} />
       <div className="module-layout calendar-bottom-layout">
         <section className="panel module-main">
           <div className="panel-heading"><div><h2>{t(role === "tutor" ? "calendar.lessons" : "calendar.myLessons")}</h2><p>{t("calendar.recordsDescription")}</p></div></div>
@@ -1155,12 +1167,14 @@ export function VocabularyModule({
       <div className="panel-heading"><div><h2>{t(role === "tutor" ? "vocabulary.studentDictionaries" : "vocabulary.myWords")}</h2><p>{t("vocabulary.help")}</p></div></div>
       <label className="field-label">{t("vocabulary.search")}<input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("vocabulary.searchPlaceholder")} /></label>
       {role === "tutor" && (
-        <DataForm action={addVocabularyAction} students={students} buttonLabel="vocabulary.add" className="vocab-quick-add" fields={[
-          { name: "student_id", label: "field.student", required: true },
-          { name: "term", label: "field.term", required: true },
-          { name: "translation", label: "field.translation" },
-          { name: "example", label: "field.example", type: "textarea" },
-        ]} />
+        <div className="vocab-student-list">
+          {students.map((student) => (
+            <Link key={student.id} className="vocab-student-link" href={`/dashboard/students/${student.id}?tab=vocabulary`}>
+              <span className="avatar small" aria-hidden="true">{student.full_name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</span>
+              <strong>{student.full_name}</strong>
+            </Link>
+          ))}
+        </div>
       )}
       {role === "student" && ownStudentId && (
         <DataForm action={addVocabularyAction} students={[]} hiddenFields={{ student_id: ownStudentId }} buttonLabel="vocabulary.add" className="vocab-quick-add" fields={[
@@ -1211,6 +1225,109 @@ export function VocabularyModule({
 }
 
 type PaymentBalance = { student_id: string; full_name: string; paid_lessons: number | null; used_lessons: number; remaining: number | null; currency: string; lesson_price?: number | null; paid_total?: number; money_remainder?: number };
+
+
+function AnnouncementsModule({ records, students }: { records: Row[]; students: StudentOption[] }) {
+  const { t } = useI18n();
+  const router = useRouter();
+  const [audience, setAudience] = useState("all");
+  const [selected, setSelected] = useState<string[]>([]);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const nameById = new Map(students.map((student) => [student.id, student.full_name]));
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fd = new FormData(form);
+    fd.set("student_ids", selected.join(","));
+    const res = await createAnnouncementAction(fd);
+    if (res.ok) {
+      setMessage(res.message ?? "");
+      setError("");
+      form.reset();
+      setSelected([]);
+      setAudience("all");
+      router.refresh();
+    } else {
+      setError(res.error);
+    }
+  }
+
+  function toggle(id: string) {
+    setSelected((prev) => (prev.includes(id) ? prev.filter((v) => v !== id) : [...prev, id]));
+  }
+
+  return (
+    <div className="module-stack">
+      <form className="module-form" onSubmit={submit}>
+        <label>
+          <span>{t("field.title")}</span>
+          <input name="title" required maxLength={200} />
+        </label>
+        <label>
+          <span>{t("announcements.body")}</span>
+          <textarea name="body" required maxLength={5000} rows={4} />
+        </label>
+        <label>
+          <span>{t("announcements.audience")}</span>
+          <select name="audience_type" value={audience} onChange={(event) => setAudience(event.target.value)}>
+            <option value="all">{t("announcements.allStudents")}</option>
+            <option value="specific">{t("announcements.selectedStudents")}</option>
+          </select>
+        </label>
+        {audience === "specific" && (
+          <fieldset className="announcement-recipients">
+            {students.map((student) => (
+              <label key={student.id} className="checkbox-row">
+                <input type="checkbox" checked={selected.includes(student.id)} onChange={() => toggle(student.id)} />
+                <span>{student.full_name}</span>
+              </label>
+            ))}
+          </fieldset>
+        )}
+        <div className="form-grid">
+          <label>
+            <span>{t("announcements.validFrom")}</span>
+            <input type="datetime-local" name="valid_from" />
+          </label>
+          <label>
+            <span>{t("announcements.validUntil")}</span>
+            <input type="datetime-local" name="valid_until" />
+          </label>
+        </div>
+        <button type="submit" className="primary-button">{t("announcements.send")}</button>
+        {message && <p className="form-success" role="status">{message}</p>}
+        {error && <p className="form-error" role="alert">{error}</p>}
+      </form>
+
+      <div className="record-list">
+        {records.length === 0 && <p className="empty-note">{t("announcements.empty")}</p>}
+        {records.map((item) => {
+          const ids = Array.isArray(item.audience_student_ids) ? (item.audience_student_ids as unknown[]).map(String) : [];
+          return (
+            <article key={String(item.id)} className="record-card announcement-sent">
+              <header>
+                <strong>{value(item, "title")}</strong>
+                <small>{String(value(item, "created_at")).slice(0, 10)}</small>
+              </header>
+              <p>{value(item, "body")}</p>
+              <p className="muted">
+                {t("announcements.sentTo")}: {ids.length ? ids.map((sid) => nameById.get(sid) ?? sid).join(", ") : "—"}
+              </p>
+              {(value(item, "valid_from") || value(item, "valid_until")) && (
+                <p className="muted">
+                  {value(item, "valid_from") ? String(value(item, "valid_from")).slice(0, 10) : ""} — {value(item, "valid_until") ? String(value(item, "valid_until")).slice(0, 10) : ""}
+                </p>
+              )}
+              <ActionButton label="announcements.delete" action={deleteAnnouncementAction} data={{ id: String(item.id) }} secondary />
+            </article>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 export function PaymentDetailsList({ details }: { details: Row[] }) {
   const { t } = useLocalizedText();
@@ -1462,6 +1579,18 @@ function MessagesModule({
     return () => clearInterval(timer);
   }, [router]);
 
+  const markedRef = useRef("");
+  useEffect(() => {
+    if (!selected) return;
+    const unread = records.some((m) => value(m, "sender_id") === selected && value(m, "recipient_id") === value(records[0] ?? {}, "current_user_id") && !value(m, "read_at"));
+    const key = `${selected}:${unread}`;
+    if (!unread || markedRef.current === key) return;
+    markedRef.current = key;
+    const fd = new FormData();
+    fd.set("other_id", selected);
+    void markConversationReadAction(fd).then((res) => { if (res.ok) router.refresh(); });
+  }, [selected, records, router]);
+
   const currentUserId = records.length ? value(records[0], "current_user_id") : "";
   type Party = { authId: string; studentId: string; name: string };
   const parties: Party[] = [];
@@ -1490,7 +1619,6 @@ function MessagesModule({
     ? records.filter((message) => (value(message, "sender_id") === active.authId && value(message, "recipient_id") === currentUserId) || (value(message, "sender_id") === currentUserId && value(message, "recipient_id") === active.authId))
     : [];
   const unreadFor = (party: Party) => records.filter((message) => value(message, "sender_id") === party.authId && value(message, "recipient_id") === currentUserId && !value(message, "read_at")).length;
-  const activeUnread = active ? unreadFor(active) : 0;
 
   if (!parties.length) {
     return <EmptyState title="messages.empty" description="messages.emptyHint" />;
@@ -1524,7 +1652,6 @@ function MessagesModule({
       </section>
       <section className="panel chat-panel module-main">
         <div className="panel-heading"><div><h2>{active?.name}</h2><p>{t("messages.private")}</p></div></div>
-        {activeUnread > 0 && <ActionButton label="messages.markRead" action={markConversationReadAction} data={{ other_id: active?.authId ?? "" }} secondary />}
         <div className="chat-thread">
           {thread.length ? thread.map((message) => {
             const day = value(message, "created_at").slice(0, 10);
@@ -1553,6 +1680,7 @@ function MessagesModule({
             hiddenFields={role === "tutor" ? { student_id: active?.studentId ?? "" } : { other_id: active?.authId ?? "" }}
             buttonLabel="common.send"
             className="chat-send-form"
+            enterToSubmit
             fields={[
               { name: "subject", label: "field.subject" },
               { name: "body", label: "field.message", type: "textarea", required: true },
@@ -1803,47 +1931,6 @@ export function AttendanceCalendar({ records, lessonsPerWeek = null }: { records
     </section>
   );
 }
-
-function MonthCalendar({ records }: { records: Row[] }) {
-  const { locale, t } = useLocalizedText();
-  const counts = new Map<string, number>();
-  for (const record of records) {
-    const raw = value(record, "starts_at");
-    const stamp = new Date(raw);
-    if (!Number.isNaN(stamp.getTime())) {
-      const key = stamp.toISOString().slice(0, 10);
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-  }
-  const today = new Date();
-  const year = today.getFullYear(); const month = today.getMonth();
-  const first = new Date(Date.UTC(year, month, 1));
-  const offset = (first.getUTCDay() + 6) % 7;
-  const daysInMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
-  const cells = [
-    ...Array.from({ length: offset }, () => null),
-    ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
-  ];
-  const todayKey = today.toISOString().slice(0, 10);
-  return (
-    <section className="panel calendar-module-panel">
-      <div className="panel-heading"><div><h2>{t("calendar.monthView")}</h2><p>{formatLocaleDate(locale, first, { month: "long", year: "numeric" })}</p></div></div>
-      <div className="month-grid">
-        {cells.map((day, index) => {
-          if (day === null) { return <span key={`empty-${index}`} className="month-cell empty" />; }
-          const key = new Date(Date.UTC(year, month, day)).toISOString().slice(0, 10);
-          const count = counts.get(key) ?? 0;
-          return (
-            <span key={key} className={`month-cell${count ? " has-lesson" : ""}${key === todayKey ? " today" : ""}`}>
-              <b>{day}</b>{count > 0 && <small>{count}</small>}
-            </span>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
 
 function CopyCodeButton({ code }: { code: string }) {
   const { t } = useLocalizedText();

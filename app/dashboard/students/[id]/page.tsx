@@ -25,11 +25,6 @@ import { isLocale, translate, type Locale } from "@/lib/i18n/messages";
 const TABS = ["overview", "lessons", "attendance", "payments", "vocabulary", "books", "homework", "notes"] as const;
 type Tab = (typeof TABS)[number];
 
-function raise(error: { message: string } | null) {
-  if (error) {
-    throw new Error(error.message);
-  }
-}
 
 function text(value: unknown): string {
   return value === null || value === undefined ? "" : String(value);
@@ -66,8 +61,8 @@ export default async function StudentProfilePage({
   } else {
     const baseResult = await supabase.from("students").select(baseColumns)
       .eq("workspace_id", workspaceId).eq("id", id).maybeSingle();
-    raise(baseResult.error);
-    student = baseResult.data as Record<string, unknown> | null;
+    if (baseResult.error) { console.error("student profile load", baseResult.error); }
+    student = baseResult.error ? null : baseResult.data as Record<string, unknown> | null;
   }
   if (!student) {
     notFound();
@@ -86,8 +81,7 @@ export default async function StudentProfilePage({
   const paymentsResult = await supabase.from("payments")
     .select("id, amount, currency, status, description, created_at")
     .eq("workspace_id", workspaceId).eq("student_id", id).order("created_at", { ascending: false }).limit(100);
-  raise(paymentsResult.error);
-  const payments = paymentsResult.data ?? [];
+  const payments = paymentsResult.error ? [] : paymentsResult.data ?? [];
   const paidTotal = payments.filter((p) => p.status === "confirmed").reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
   const paidLessons = price > 0 ? Math.floor(paidTotal / price) : null;
   const moneyRemainder = price > 0 && paidLessons !== null ? Math.round((paidTotal - paidLessons * price) * 100) / 100 : paidTotal;
@@ -95,21 +89,19 @@ export default async function StudentProfilePage({
   const lessonsResult = await supabase.from("lessons")
     .select("id, starts_at, ends_at, topic, status, meeting_url")
     .eq("workspace_id", workspaceId).eq("student_id", id).order("starts_at", { ascending: false }).limit(100);
-  raise(lessonsResult.error);
-  const lessons = lessonsResult.data ?? [];
+  const lessons = lessonsResult.error ? [] : lessonsResult.data ?? [];
 
   const attendanceResult = await supabase.from("attendance")
     .select("id, status, marked_at, lessons(starts_at)")
     .eq("workspace_id", workspaceId).eq("student_id", id).order("marked_at", { ascending: false }).limit(365);
-  raise(attendanceResult.error);
-  const attendance = attendanceResult.data ?? [];
+  const attendance = attendanceResult.error ? [] : attendanceResult.data ?? [];
   const attendedCount = attendance.filter((row) => row.status === "attended").length;
   const remaining = paidLessons === null ? null : paidLessons - attendedCount;
 
   const vocabularyResult = await supabase.from("vocabulary")
     .select("id, student_id, term, translation, example, category, learned, students(id, full_name)")
     .eq("workspace_id", workspaceId).eq("student_id", id).order("term", { ascending: true }).limit(500);
-  raise(vocabularyResult.error);
+  const vocabulary = vocabularyResult.error ? [] : vocabularyResult.data ?? [];
 
   const assignmentsResult = await supabase.from("library_assignments")
     .select("library_item_id").eq("workspace_id", workspaceId).eq("student_id", id);
@@ -132,8 +124,13 @@ export default async function StudentProfilePage({
   const homeworkResult = await supabase.from("homework")
     .select("id, title, instructions, due_at, status, page_ref")
     .eq("workspace_id", workspaceId).eq("student_id", id).order("created_at", { ascending: false }).limit(100);
-  raise(homeworkResult.error);
-  const homework = homeworkResult.data ?? [];
+  let homework = homeworkResult.error ? [] : homeworkResult.data ?? [];
+  if (homeworkResult.error) {
+    const baseHomework = await supabase.from("homework")
+      .select("id, title, instructions, due_at, status")
+      .eq("workspace_id", workspaceId).eq("student_id", id).order("created_at", { ascending: false }).limit(100);
+    homework = (baseHomework.error ? [] : baseHomework.data ?? []) as typeof homework;
+  }
 
   const lessonsPerWeek = typeof student.lessons_per_week === "number" ? student.lessons_per_week : null;
   const initials = text(student.full_name).split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
@@ -264,7 +261,7 @@ export default async function StudentProfilePage({
       )}
 
       {tab === "vocabulary" && (
-        <VocabularyModule role="tutor" records={(vocabularyResult.data ?? []) as Row[]} students={studentOption} />
+        <VocabularyModule role="tutor" records={vocabulary as Row[]} students={studentOption} />
       )}
 
       {tab === "books" && (

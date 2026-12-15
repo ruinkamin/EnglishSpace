@@ -18,7 +18,7 @@ export default async function DashboardPage() {
   if (role === "tutor") {
     const [students, lessons, bookings, homework, payments, settings] = await Promise.all([
       supabase.from("students").select("id", { count: "exact", head: true }).eq("workspace_id", workspaceId).eq("status", "active"),
-      supabase.from("lessons").select("id, starts_at, topic, students(full_name)").eq("workspace_id", workspaceId).eq("status", "confirmed").gte("starts_at", now).order("starts_at").limit(5),
+      supabase.from("lessons").select("id, starts_at, ends_at, topic, google_event_id, students(id, full_name)").eq("workspace_id", workspaceId).eq("status", "confirmed").gte("starts_at", now).order("starts_at").limit(5),
       supabase.from("bookings").select("id", { count: "exact", head: true }).eq("workspace_id", workspaceId).eq("status", "pending"),
       supabase.from("homework_submissions").select("id", { count: "exact", head: true }).eq("workspace_id", workspaceId).eq("status", "submitted"),
       supabase.from("payments").select("amount, currency").eq("workspace_id", workspaceId).eq("status", "confirmed"),
@@ -26,7 +26,7 @@ export default async function DashboardPage() {
     ]);
     const error = students.error ?? lessons.error ?? bookings.error ?? homework.error ?? payments.error ?? settings.error;
     if (error) {
-      throw error;
+      console.error("Tutor dashboard load error:", error);
     }
 
     const currency = normalizeCurrency(settings.data?.currency);
@@ -34,15 +34,48 @@ export default async function DashboardPage() {
       (sum, payment) => payment.currency === currency ? sum + Number(payment.amount) : sum,
       0,
     );
-    const upcomingLessons = (lessons.data ?? []).map((lesson) => {
-      const student = lesson.students as { full_name?: string } | null;
-      return {
+    const upcomingLessons = [];
+    for (const lesson of lessons.data ?? []) {
+      const student = lesson.students as { id?: string; full_name?: string } | null;
+      let previous = null;
+      if (student?.id) {
+        const prevRes = await supabase.from("lessons").select("id, starts_at, ends_at, topic, notes")
+          .eq("workspace_id", workspaceId).eq("student_id", student.id).eq("status", "confirmed")
+          .lt("starts_at", lesson.starts_at).order("starts_at", { ascending: false }).limit(1).maybeSingle();
+        if (prevRes.data) {
+          const prev = prevRes.data;
+          const hwRes = await supabase.from("homework").select("id, title, status")
+            .eq("student_id", student.id).lte("created_at", prev.starts_at)
+            .order("created_at", { ascending: false }).limit(1).maybeSingle();
+          let submission = null;
+          if (hwRes.data) {
+            const subRes = await supabase.from("homework_submissions").select("id, answer_text, status, teacher_comment")
+              .eq("homework_id", hwRes.data.id).order("created_at", { ascending: false }).limit(1).maybeSingle();
+            submission = subRes.data;
+          }
+          const wordsRes = await supabase.from("vocabulary").select("term, translation")
+            .eq("student_id", student.id).gte("created_at", prev.starts_at).order("created_at").limit(30);
+          previous = {
+            starts_at: prev.starts_at,
+            topic: prev.topic,
+            notes: prev.notes,
+            homework: hwRes.data ? { title: hwRes.data.title, status: hwRes.data.status } : null,
+            submission,
+            words: (wordsRes.data ?? []).map((w: { term: string; translation: string }) => ({ term: w.term, translation: w.translation })),
+          };
+        }
+      }
+      upcomingLessons.push({
         id: lesson.id,
         starts_at: lesson.starts_at,
+        ends_at: lesson.ends_at,
         topic: lesson.topic,
         student_name: student?.full_name ?? "",
-      };
-    });
+        student_id: student?.id ?? null,
+        google_event_id: lesson.google_event_id ?? null,
+        previous,
+      });
+    }
 
     return (
       <TutorOverview
@@ -58,11 +91,12 @@ export default async function DashboardPage() {
 
   const { data: student, error: studentError } = await supabase
     .from("students")
-    .select("id, full_name, english_level, learning_goals")
+    .select("id, workspace_id, full_name, english_level, learning_goals")
     .eq("auth_user_id", context.user.id)
     .maybeSingle();
   if (studentError) {
-    throw studentError;
+    console.error("Student dashboard load error:", studentError);
+    return <StudentProfileMissing />;
   }
   if (!student) {
     return <StudentProfileMissing />;
@@ -76,8 +110,17 @@ export default async function DashboardPage() {
   ]);
   const studentDataError = lessons.error ?? homework.error ?? words.error ?? payments.error;
   if (studentDataError) {
-    throw studentDataError;
+    console.error("Student dashboard data error:", studentDataError);
   }
+
+  const annRes = await supabase.from("announcements")
+    .select("id, title, body, valid_from, valid_until, created_at")
+    .eq("workspace_id", student.workspace_id)
+    .contains("audience_student_ids", [student.id])
+    .or(`valid_from.is.null,valid_from.lte.${now}`)
+    .or(`valid_until.is.null,valid_until.gte.${now}`)
+    .order("created_at", { ascending: false }).limit(10);
+  const announcements = annRes.error ? [] : annRes.data ?? [];
 
   return (
     <StudentOverview
@@ -88,6 +131,7 @@ export default async function DashboardPage() {
       homeworkCount={homework.count ?? 0}
       wordCount={words.count ?? 0}
       pendingPayments={payments.data?.length ?? 0}
+      announcements={announcements}
       lessons={(lessons.data ?? []).map((lesson) => ({
         id: lesson.id,
         starts_at: lesson.starts_at,

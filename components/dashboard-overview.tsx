@@ -1,15 +1,44 @@
 "use client";
 
 import Link from "next/link";
+import { useState } from "react";
 import { useI18n } from "@/components/locale-provider";
 import { formatCurrency, formatDate, formatNumber } from "@/lib/i18n/format";
+
+type PreviousLesson = {
+  starts_at: string;
+  topic: string | null;
+  notes: string | null;
+  homework: { title: string | null; status: string | null } | null;
+  submission: { answer_text: string | null; status: string | null; teacher_comment: string | null } | null;
+  words: { term: string; translation: string }[];
+} | null;
 
 type TutorLesson = {
   id: string;
   starts_at: string;
+  ends_at: string | null;
   topic: string | null;
   student_name: string;
+  student_id: string | null;
+  google_event_id: string | null;
+  previous: PreviousLesson;
 };
+
+function googleEventUrl(eventId: string) {
+  try {
+    const eid = btoa(unescape(encodeURIComponent(`${eventId} `))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+    return `https://calendar.google.com/calendar/event?eid=${eid}`;
+  } catch {
+    return "https://calendar.google.com/calendar/u/0/r";
+  }
+}
+
+function durationMinutes(lesson: TutorLesson) {
+  if (!lesson.ends_at) return null;
+  const minutes = Math.round((new Date(lesson.ends_at).getTime() - new Date(lesson.starts_at).getTime()) / 60000);
+  return minutes > 0 ? minutes : null;
+}
 
 type StudentLesson = {
   id: string;
@@ -53,6 +82,7 @@ export function TutorOverview({
   lessons: TutorLesson[];
 }) {
   const { locale, t } = useI18n();
+  const [previousFor, setPreviousFor] = useState<TutorLesson | null>(null);
 
   return (
     <>
@@ -85,9 +115,26 @@ export function TutorOverview({
                 <span className="lesson-indicator" />
                 <span className="lesson-row-main">
                   <strong>{lesson.topic || t("common.englishLesson")}</strong>
-                  <small>{lesson.student_name}</small>
+                  <small>
+                    {lesson.student_id ? (
+                      <Link href={`/dashboard/students/${lesson.student_id}`}>{lesson.student_name}</Link>
+                    ) : (
+                      lesson.student_name
+                    )}
+                    {durationMinutes(lesson) ? ` · ${durationMinutes(lesson)} ${t("dashboard.minutes")}` : ""}
+                  </small>
                 </span>
-                <span className="pill pill-confirmed">{t("dashboard.confirmed")}</span>
+                <span className="lesson-actions">
+                  <button type="button" className="secondary-button compact-button" onClick={() => setPreviousFor(lesson)}>
+                    {t("dashboard.previousLesson")}
+                  </button>
+                  {lesson.google_event_id && (
+                    <a className="secondary-button compact-button" href={googleEventUrl(lesson.google_event_id)} target="_blank" rel="noreferrer">
+                      Google Calendar
+                    </a>
+                  )}
+                  <span className="pill pill-confirmed">{t("dashboard.confirmed")}</span>
+                </span>
               </article>
             ))}
           </div>
@@ -98,6 +145,50 @@ export function TutorOverview({
           </div>
         )}
       </section>
+      {previousFor && (
+        <div className="previous-lesson-backdrop" role="dialog" aria-modal="true">
+          <div className="previous-lesson-modal">
+            <header>
+              <strong>{t("dashboard.previousLesson")} — {previousFor.student_name}</strong>
+              <button type="button" className="secondary-button compact-button" onClick={() => setPreviousFor(null)}>×</button>
+            </header>
+            {previousFor.previous ? (
+              <>
+                <p><strong>{formatDate(locale, previousFor.previous.starts_at)}</strong>{previousFor.previous.topic ? ` · ${previousFor.previous.topic}` : ""}</p>
+                {previousFor.previous.notes && (
+                  <section><h3>{t("dashboard.lessonNotes")}</h3><p>{previousFor.previous.notes}</p></section>
+                )}
+                {previousFor.previous.homework && (
+                  <section>
+                    <h3>{t("dashboard.lastHomework")}</h3>
+                    <p>{previousFor.previous.homework.title}{previousFor.previous.homework.status ? ` · ${previousFor.previous.homework.status}` : ""}</p>
+                    {previousFor.previous.submission?.answer_text && (
+                      <p><strong>{t("dashboard.submittedAnswer")}:</strong> {previousFor.previous.submission.answer_text}</p>
+                    )}
+                    {previousFor.previous.submission?.teacher_comment && (
+                      <p><strong>{t("dashboard.teacherComment")}:</strong> {previousFor.previous.submission.teacher_comment}</p>
+                    )}
+                  </section>
+                )}
+                {previousFor.previous.words.length > 0 && (
+                  <section>
+                    <h3>{t("dashboard.wordsAfterLesson")}</h3>
+                    <ul>{previousFor.previous.words.map((w, idx) => (<li key={idx}>{w.term} — {w.translation}</li>))}</ul>
+                  </section>
+                )}
+              </>
+            ) : (
+              <p>{t("dashboard.noPrevious")}</p>
+            )}
+            {previousFor.student_id && (
+              <p><Link href={`/dashboard/students/${previousFor.student_id}`}>{t("dashboard.studentProfile")}</Link></p>
+            )}
+            {previousFor.google_event_id && (
+              <p><a href={googleEventUrl(previousFor.google_event_id)} target="_blank" rel="noreferrer">{t("dashboard.openGoogleEvent")}</a></p>
+            )}
+          </div>
+        </div>
+      )}
     </>
   );
 }
@@ -111,6 +202,7 @@ export function StudentOverview({
   wordCount,
   pendingPayments,
   lessons,
+  announcements,
 }: {
   name: string;
   englishLevel: string;
@@ -120,6 +212,7 @@ export function StudentOverview({
   wordCount: number;
   pendingPayments: number;
   lessons: StudentLesson[];
+  announcements?: { id: string; title: string; body: string; valid_from: string | null; valid_until: string | null }[];
 }) {
   const { locale, t } = useI18n();
 
@@ -135,6 +228,19 @@ export function StudentOverview({
         </div>
         <Link className="secondary-button" href="/dashboard/calendar">{t("dashboard.viewSchedule")}</Link>
       </header>
+      {(announcements ?? []).length > 0 && (
+        <section className="announcements-home" aria-label={t("announcements.important")}>
+          {(announcements ?? []).map((item) => (
+            <article key={item.id} className="announcement-card">
+              <strong>{t("announcements.important")}: {item.title}</strong>
+              <p>{item.body}</p>
+              {(item.valid_from || item.valid_until) && (
+                <small>{item.valid_from ? formatDate(locale, item.valid_from) : ""} — {item.valid_until ? formatDate(locale, item.valid_until) : ""}</small>
+              )}
+            </article>
+          ))}
+        </section>
+      )}
       <section className="metric-grid student-metric-grid">
         <MetricCard label={t("dashboard.upcomingLessons")} value={formatNumber(locale, upcomingCount)} detail={t("dashboard.confirmed")} href="/dashboard/calendar" />
         <MetricCard label={t("dashboard.homeworkToReview")} value={formatNumber(locale, homeworkCount)} detail={t("dashboard.waiting")} href="/dashboard/homework" />

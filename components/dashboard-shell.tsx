@@ -21,6 +21,7 @@ const tutorLinks = [
   ["nav.library", "/dashboard/library"],
   ["nav.reports", "/dashboard/reports"],
   ["nav.messages", "/dashboard/messages"],
+  ["nav.announcements", "/dashboard/announcements"],
 ] as const;
 
 const studentLinks = [
@@ -108,11 +109,17 @@ export function DashboardShell({
             <strong>{fullName || "English Space"}</strong>
             <small>{role === "tutor" ? t("common.teacher") : t("common.student")}</small>
           </span>
+          {role === "tutor" && (
+            <span className="sidebar-account-links">
+              <Link href="/dashboard/profile">{t("nav.myProfile")}</Link>
+              <Link href="/dashboard/settings">{t("nav.accountSettings")}</Link>
+            </span>
+          )}
         </div>
       </aside>
       <main className="dashboard-content">
         <div className="dashboard-toolbar">
-          <div className="account-menu-wrap" ref={menuRef}>
+          {role !== "tutor" && <div className="account-menu-wrap" ref={menuRef}>
             <button
               type="button"
               className="account-menu-button"
@@ -133,18 +140,8 @@ export function DashboardShell({
               <div className="account-menu" role="menu">
                 <div className="account-menu-head">
                   <strong>{fullName || t("nav.myProfile")}</strong>
-                  <small>{role === "tutor" ? t("common.teacher") : t("common.student")}</small>
+                  <small>{t("common.student")}</small>
                 </div>
-                {role === "tutor" && (
-                  <>
-                    <Link className="account-menu-item" href="/dashboard/profile" role="menuitem">
-                      {t("nav.myProfile")}
-                    </Link>
-                    <Link className="account-menu-item" href="/dashboard/settings" role="menuitem">
-                      {t("nav.accountSettings")}
-                    </Link>
-                  </>
-                )}
                 <div className="account-menu-row">
                   <ThemeSelector />
                 </div>
@@ -158,7 +155,7 @@ export function DashboardShell({
                 </form>
               </div>
             )}
-          </div>
+          </div>}
         </div>
         {children}
       </main>

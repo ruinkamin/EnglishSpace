@@ -17,6 +17,7 @@ const sections = new Set<ModuleKey>([
   "reports",
   "messages",
   "notifications",
+  "announcements",
   "settings",
   "profile",
 ]);
@@ -526,6 +527,13 @@ export default async function DashboardSectionPage({
         conversationStudents = peopleResult.data ?? [];
       }
     }
+  }
+
+  if (section === "announcements" && tutor) {
+    const ann = await supabase.from("announcements")
+      .select("id, title, body, audience_student_ids, valid_from, valid_until, created_at")
+      .eq("workspace_id", workspaceId).order("created_at", { ascending: false }).limit(100);
+    records = ann.error ? [] : ann.data ?? [];
   }
 
   if (section === "notifications") {

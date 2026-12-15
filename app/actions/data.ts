@@ -85,7 +85,8 @@ type LessonCalendarData = {
   topic: string;
   google_event_id?: string | null;
   google_calendar_id?: string | null;
-  students?: { full_name?: string } | null;
+  students?: { full_name?: string; id?: string; student_code?: string | null } | null;
+  student_id?: string | null;
 };
 
 async function syncLessonCalendar(current: Awaited<ReturnType<typeof context>>, lesson: LessonCalendarData) {
@@ -96,6 +97,8 @@ async function syncLessonCalendar(current: Awaited<ReturnType<typeof context>>, 
       ends_at: lesson.ends_at,
       topic: lesson.topic,
       student_name: lesson.students?.full_name ?? "",
+      student_id: lesson.student_id ?? lesson.students?.id ?? "",
+      student_code: lesson.students?.student_code ?? "",
     }, lesson.google_event_id, lesson.google_calendar_id);
     if (result.status === "read_only") {
       return "settings.google.warning.readOnlyLesson";
@@ -393,7 +396,7 @@ export async function reviewBookingAction(data: FormData): Promise<ActionResult>
     let warning: string | undefined;
     if (decision === "approve") {
       const { data: booking, error: bookingError } = await current.supabase.from("bookings")
-        .select("id, starts_at, ends_at, students(full_name)")
+        .select("id, starts_at, ends_at, students(id, full_name, student_code)")
         .eq("id", id)
         .eq("workspace_id", current.workspaceId)
         .eq("status", "pending")
@@ -417,7 +420,7 @@ export async function reviewBookingAction(data: FormData): Promise<ActionResult>
         throw error;
       }
       const { data: lesson, error: lessonError } = await current.supabase.from("lessons")
-        .select("id, starts_at, ends_at, topic, students(full_name)")
+        .select("id, starts_at, ends_at, topic, students(id, full_name, student_code)")
         .eq("booking_id", id)
         .eq("workspace_id", current.workspaceId)
         .maybeSingle();
@@ -514,7 +517,7 @@ export async function rescheduleLessonAction(data: FormData): Promise<ActionResu
       throw new Error("Окончание должно быть позже начала.");
     }
     const { data: lesson, error: lessonError } = await current.supabase.from("lessons")
-      .select("id, starts_at, ends_at, topic, google_event_id, google_calendar_id, students(full_name)")
+      .select("id, starts_at, ends_at, topic, google_event_id, google_calendar_id, students(id, full_name, student_code)")
       .eq("id", lessonId)
       .eq("workspace_id", current.workspaceId)
       .eq("status", "confirmed")
@@ -1583,10 +1586,11 @@ export async function deletePaymentAction(data: FormData): Promise<ActionResult>
   return run(async () => {
     const current = await context();
     requireTutor(current.role);
-    const paymentId = text(data, "payment_id", "Платёж", 80);
-    const { error } = await current.supabase.from("payments").delete()
-      .eq("id", paymentId).eq("workspace_id", current.workspaceId);
+    const paymentId = text(data, "payment_id", "Платёж", 80) || text(data, "id", "Платёж", 80);
+    const { error, data: deletedRows } = await current.supabase.from("payments").delete()
+      .eq("id", paymentId).eq("workspace_id", current.workspaceId).select("id");
     if (error) { throw error; }
+    if (!deletedRows || deletedRows.length === 0) { throw new Error("Платёж не найден или нет прав на его удаление."); }
     revalidatePath("/dashboard/payments");
     revalidatePath("/dashboard/students");
     return { ok: true, message: "Платёж удалён, баланс ученика пересчитан." };
@@ -1794,5 +1798,66 @@ export async function disconnectPreplyAction(_data?: FormData): Promise<ActionRe
     revalidatePath("/dashboard/settings");
     revalidatePath("/dashboard/calendar");
     return { ok: true, message: "Календарь Preply отключён." };
+  });
+}
+
+export async function createAnnouncementAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const title = text(data, "title", "Заголовок", 200);
+    const body = text(data, "body", "Текст объявления", 5000);
+    const audienceType = text(data, "audience_type", "Получатели", 20);
+    let audience: string[] = [];
+    if (audienceType === "all") {
+      const { data: rows, error } = await current.supabase.from("students")
+        .select("id").eq("workspace_id", current.workspaceId).eq("status", "active");
+      if (error) { throw error; }
+      audience = (rows ?? []).map((row) => String((row as Record<string, unknown>).id));
+    } else {
+      const raw = text(data, "student_ids", "Ученики", 5000);
+      const ids = [...new Set(raw.split(",").map((v) => v.trim()).filter(Boolean))];
+      if (!ids.length) { throw new Error("Выберите хотя бы одного ученика или отправьте всем."); }
+      const { data: rows, error } = await current.supabase.from("students")
+        .select("id").eq("workspace_id", current.workspaceId).in("id", ids);
+      if (error) { throw error; }
+      audience = (rows ?? []).map((row) => String((row as Record<string, unknown>).id));
+      if (!audience.length) { throw new Error("Выбранные ученики не найдены в вашем рабочем пространстве."); }
+    }
+    const validFrom = text(data, "valid_from", "Начало действия", 40);
+    const validUntil = text(data, "valid_until", "Конец действия", 40);
+    const fromDate = validFrom ? new Date(validFrom) : null;
+    const untilDate = validUntil ? new Date(validUntil) : null;
+    if ((fromDate && Number.isNaN(fromDate.getTime())) || (untilDate && Number.isNaN(untilDate.getTime()))) {
+      throw new Error("Некорректный период действия объявления.");
+    }
+    if (fromDate && untilDate && untilDate.getTime() < fromDate.getTime()) {
+      throw new Error("Дата окончания не может быть раньше даты начала.");
+    }
+    const { error } = await current.supabase.from("announcements").insert({
+      workspace_id: current.workspaceId,
+      tutor_id: current.user.id,
+      title, body,
+      audience_student_ids: audience,
+      valid_from: fromDate ? fromDate.toISOString() : null,
+      valid_until: untilDate ? untilDate.toISOString() : null,
+    });
+    if (error) { throw error; }
+    revalidatePath("/dashboard/announcements");
+    return { ok: true, message: `Объявление отправлено ученикам: ${audience.length}.` };
+  });
+}
+
+export async function deleteAnnouncementAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const id = text(data, "id", "Объявление", 80);
+    const { error, data: deleted } = await current.supabase.from("announcements").delete()
+      .eq("id", id).eq("workspace_id", current.workspaceId).eq("tutor_id", current.user.id).select("id");
+    if (error) { throw error; }
+    if (!deleted || deleted.length === 0) { throw new Error("Объявление не найдено или нет прав на удаление."); }
+    revalidatePath("/dashboard/announcements");
+    return { ok: true, message: "Объявление удалено." };
   });
 }
