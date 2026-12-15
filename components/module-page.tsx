@@ -7,6 +7,7 @@ import type { ActionResult } from "@/app/actions/auth";
 import { useI18n } from "@/components/locale-provider";
 import { translateActionText } from "@/lib/i18n/action-text";
 import { formatCurrency, formatDate as formatLocaleDate, formatNumber } from "@/lib/i18n/format";
+import { SUPPORTED_CURRENCIES, normalizeCurrency } from "@/lib/currency";
 import { translate } from "@/lib/i18n/messages";
 import { translateStaticText, translateStatus } from "@/lib/i18n/static-text";
 import { analyzeLessonTranscriptAction, checkHomeworkWithAIAction } from "@/app/actions/ai";
@@ -36,6 +37,12 @@ import {
   reviewPaymentConfirmationAction,
   saveAvailabilityAction,
   saveWorkspaceSettingsAction,
+  saveTeacherProfileAction,
+  uploadTeacherPhotoAction,
+  generateTeacherInviteCodeAction,
+  connectIcalAction,
+  disconnectIcalAction,
+  refreshIcalAction,
   setStudentAiEnabledAction,
   sendMessageAction,
   submitHomeworkAction,
@@ -65,7 +72,8 @@ export type ModuleKey =
   | "reports"
   | "messages"
   | "notifications"
-  | "settings";
+  | "settings"
+  | "profile";
 
 type Row = Record<string, unknown>;
 type StudentOption = { id: string; full_name: string; status?: string };
@@ -98,6 +106,7 @@ const headings: Record<ModuleKey, { title: string; eyebrow: string; description:
   messages: { title: "module.messages.title", eyebrow: "module.messages.eyebrow", description: "module.messages.description" },
   notifications: { title: "module.notifications.title", eyebrow: "module.notifications.eyebrow", description: "module.notifications.description" },
   settings: { title: "module.settings.title", eyebrow: "module.settings.eyebrow", description: "module.settings.description" },
+  profile: { title: "module.profile.title", eyebrow: "module.profile.eyebrow", description: "module.profile.description" },
 };
 
 const levelOptions: FieldOption[] = [
@@ -423,6 +432,10 @@ export function ModulePage({
   googleStatus,
   paymentBalances = [],
   paymentTemplate = "",
+  teacherProfile = null,
+  inviteCode = "",
+  icalStatus = null,
+  icalBusyPeriods = [],
 }: {
   section: ModuleKey;
   role: WorkspaceRole;
@@ -437,12 +450,16 @@ export function ModulePage({
   googleStatus?: string;
   paymentBalances?: PaymentBalance[];
   paymentTemplate?: string;
+  teacherProfile?: Row | null;
+  inviteCode?: string;
+  icalStatus?: Row | null;
+  icalBusyPeriods?: { start: string; end: string }[];
 }) {
   return (
     <div className="module-page">
       <SectionHeader section={section} />
       {section === "students" && role === "tutor" && <StudentsModule records={records} />}
-      {section === "calendar" && <CalendarModule role={role} records={records} students={students} availability={availability ?? []} blockedPeriods={blockedPeriods} />}
+      {section === "calendar" && <CalendarModule role={role} records={records} students={students} availability={availability ?? []} blockedPeriods={blockedPeriods} icalBusyPeriods={icalBusyPeriods} />}
       {section === "lessons" && <LessonsModule role={role} records={records} attendanceRecords={attendanceRecords} aiReports={aiReports} />}
       {section === "bookings" && <BookingsModule role={role} records={records} />}
       {section === "homework" && <HomeworkModule role={role} records={records} students={students} />}
@@ -459,11 +476,17 @@ export function ModulePage({
           googleConnection={googleConnection}
           googleStatus={googleStatus}
           paymentTemplate={paymentTemplate}
+          icalStatus={icalStatus}
         />
+      )}
+      {section === "profile" && role === "tutor" && (
+        <ProfileModule profile={teacherProfile} settings={settings ?? null} inviteCode={inviteCode} />
       )}
     </div>
   );
 }
+
+const currencyOptions: FieldOption[] = SUPPORTED_CURRENCIES.map((c) => ({ value: c.code, label: `${c.code} ${c.symbol}` }));
 
 function StudentsModule({ records }: { records: Row[] }) {
   const { t, date } = useLocalizedText();
@@ -479,7 +502,7 @@ function StudentsModule({ records }: { records: Row[] }) {
                 <article className="record-card" key={value(student, "id")}>
                   <span className="avatar">{value(student, "full_name").split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</span>
                   <div className="record-main">
-                    <strong>{value(student, "full_name")}</strong>
+                    <strong>{value(student, "full_name")}</strong>{value(student, "needs_setup") === "Да" && <span className="badge">{t("student.newStudent")}</span>}
                     <small>{value(student, "email") || t("student.emailMissing")} · {value(student, "english_level")}</small>
                     <small>{t("student.code", { code: value(student, "student_code") })}</small>
                     <small>{value(student, "ai_enabled") === "Да" ? t("student.aiAllowed") : t("student.aiDisabled")}</small>
@@ -540,12 +563,16 @@ function StudentsModule({ records }: { records: Row[] }) {
                         email: value(student, "email"),
                         english_level: value(student, "english_level") || "A1",
                         learning_goals: value(student, "learning_goals"),
+                        lesson_price: value(student, "lesson_price"),
+                        lesson_minutes: value(student, "lesson_minutes") || "60",
                       }}
                       fields={[
                         { name: "full_name", label: "field.name", required: true },
                         { name: "email", label: "field.email", type: "email" },
                         { name: "english_level", label: "field.level", type: "select", required: true, options: levelOptions },
                         { name: "learning_goals", label: "field.learningGoals", type: "textarea" },
+                        { name: "lesson_price", label: "field.lessonPrice", type: "number", min: 0, step: 0.01 },
+                        { name: "lesson_minutes", label: "field.lessonMinutes", type: "number", min: 15, max: 240 },
                       ]}
                     />
                   </details>
@@ -584,12 +611,14 @@ function CalendarModule({
   students,
   availability,
   blockedPeriods,
+  icalBusyPeriods = [],
 }: {
   role: WorkspaceRole;
   records: Row[];
   students: StudentOption[];
   availability: Row[];
   blockedPeriods: Row[];
+  icalBusyPeriods?: { start: string; end: string }[];
 }) {
   const { t, date } = useLocalizedText();
   return (
@@ -604,6 +633,17 @@ function CalendarModule({
             <Link className="secondary-button compact-button" href="/dashboard/settings">
               {t("nav.settings")}
             </Link>
+          </div>
+        </section>
+      )}
+      {role === "tutor" && icalBusyPeriods.length > 0 && (
+        <section className="panel">
+          <h2>{t("ical.busyTitle")}</h2>
+          <p>{t("ical.readOnly")}</p>
+          <div className="availability-list">
+            {icalBusyPeriods.slice(0, 50).map((period, index) => (
+              <span key={index}>{date(period.start)} – {date(period.end)}</span>
+            ))}
           </div>
         </section>
       )}
@@ -1038,7 +1078,7 @@ function PaymentsModule({
           <DataForm action={createPaymentAction} students={students} buttonLabel="payments.savePayment" fields={[
             { name: "student_id", label: "field.student", required: true },
             { name: "amount", label: "field.amount", type: "number", min: 0.01, step: 0.01, required: true },
-            { name: "currency", label: "field.currency", placeholder: "RUB" },
+            { name: "currency", label: "field.currency", type: "select", options: currencyOptions },
             { name: "description", label: "field.comment" },
           ]} />
         ) : (
@@ -1274,14 +1314,16 @@ function SettingsModule({
   googleConnection,
   googleStatus,
   paymentTemplate = "",
+  icalStatus = null,
 }: {
   settings: Row | null;
   availability: Row[];
   googleConnection: GoogleCalendarConnection | null;
   googleStatus?: string;
   paymentTemplate?: string;
+  icalStatus?: Row | null;
 }) {
-  const { locale, t } = useLocalizedText();
+  const { locale, t, date } = useLocalizedText();
   return (
     <div className="settings-grid">
       <section className="panel">
@@ -1293,13 +1335,13 @@ function SettingsModule({
           initialValues={{
             lesson_minutes: value(settings ?? {}, "lesson_minutes") || "60",
             price_per_lesson: value(settings ?? {}, "price_per_lesson") || "0",
-            currency: value(settings ?? {}, "currency") || "RUB",
+            currency: normalizeCurrency(value(settings ?? {}, "currency")),
             ai_enabled: value(settings ?? {}, "ai_enabled") === "Да" ? "true" : "false",
           }}
           fields={[
             { name: "lesson_minutes", label: "field.duration", type: "number", min: 15, max: 240, required: true },
             { name: "price_per_lesson", label: "field.price", type: "number", min: 0, step: 0.01, required: true },
-            { name: "currency", label: "field.currency", required: true },
+            { name: "currency", label: "field.currency", type: "select", required: true, options: currencyOptions },
             { name: "ai_enabled", label: "field.allowAI", type: "checkbox" },
           ]}
         />
@@ -1308,7 +1350,7 @@ function SettingsModule({
           price: formatCurrency(
             locale,
             Number(value(settings ?? {}, "price_per_lesson") || "0"),
-            value(settings ?? {}, "currency") || "RUB",
+            normalizeCurrency(value(settings ?? {}, "currency")),
           ),
         })}</div>
       </section>
@@ -1331,6 +1373,20 @@ function SettingsModule({
         <DataForm action={savePaymentReminderTemplateAction} students={[]} buttonLabel="common.save" initialValues={{ body: paymentTemplate }} fields={[
           { name: "body", label: "settings.paymentReminder", type: "textarea", required: true },
         ]} />
+      </section>
+      <section className="panel">
+        <h2>{t("ical.title")}</h2>
+        <p>{t("ical.help")}</p>
+        <p>{t("ical.readOnly")}</p>
+        <p><strong>{icalStatus && value(icalStatus, "status") === "connected" ? t("ical.statusConnected") : icalStatus ? t("ical.statusError") : t("ical.statusNone")}</strong>
+        {icalStatus && value(icalStatus, "last_synced_at") ? ` · ${t("ical.lastSynced")}: ${date(value(icalStatus, "last_synced_at"))}` : ""}</p>
+        <DataForm action={connectIcalAction} students={[]} buttonLabel="ical.connect" fields={[
+          { name: "ical_url", label: "ical.url", required: true, placeholder: "https://calendar.google.com/calendar/ical/……/basic.ics" },
+        ]} />
+        <div className="inline-actions">
+          <DataForm action={refreshIcalAction} students={[]} buttonLabel="ical.refresh" fields={[]} />
+          <DataForm action={disconnectIcalAction} students={[]} buttonLabel="ical.disconnect" fields={[]} />
+        </div>
       </section>
       <GoogleCalendarSettings connection={googleConnection} initialNotice={googleStatus} />
       <section className="panel settings-integration">
@@ -1432,5 +1488,97 @@ function MonthCalendar({ records }: { records: Row[] }) {
         })}
       </div>
     </section>
+  );
+}
+
+
+function CopyCodeButton({ code }: { code: string }) {
+  const { t } = useLocalizedText();
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      className="secondary-button compact-button"
+      onClick={async () => {
+        try {
+          await navigator.clipboard.writeText(code);
+          setCopied(true);
+        } catch {
+          setCopied(false);
+        }
+      }}
+    >
+      {copied ? t("profile.copied") : t("profile.copy")}
+    </button>
+  );
+}
+
+function ProfileModule({
+  profile,
+  settings,
+  inviteCode,
+}: {
+  profile: Row | null;
+  settings: Row | null;
+  inviteCode: string;
+}) {
+  const { t } = useLocalizedText();
+  const parts = value(profile ?? {}, "full_name").split(/\s+/).filter(Boolean);
+  const firstName = parts[0] ?? "";
+  const lastName = parts.slice(1).join(" ");
+  const photoUrl = value(profile ?? {}, "photo_url");
+  return (
+    <div className="settings-grid">
+      <section className="panel">
+        <h2>{t("profile.photo")}</h2>
+        {photoUrl ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img className="teacher-photo" src={photoUrl} alt={value(profile ?? {}, "full_name")} />
+        ) : null}
+        <DataForm action={uploadTeacherPhotoAction} students={[]} buttonLabel="common.save" fields={[
+          { name: "photo", label: "profile.photo", type: "file", required: true, accept: "image/jpeg,image/png,image/webp" },
+        ]} />
+      </section>
+      <section className="panel">
+        <h2>{t("module.profile.title")}</h2>
+        <DataForm
+          action={saveTeacherProfileAction}
+          students={[]}
+          buttonLabel="common.save"
+          initialValues={{
+            first_name: firstName,
+            last_name: lastName,
+            email: value(profile ?? {}, "email"),
+            bio: value(profile ?? {}, "bio"),
+            teaching_languages: value(profile ?? {}, "teaching_languages"),
+            specialization: value(profile ?? {}, "specialization"),
+            student_levels: value(profile ?? {}, "student_levels"),
+            default_price: value(settings ?? {}, "price_per_lesson") || "0",
+            currency: normalizeCurrency(value(settings ?? {}, "currency")),
+          }}
+          fields={[
+            { name: "first_name", label: "profile.firstName", required: true },
+            { name: "last_name", label: "profile.lastName", required: true },
+            { name: "email", label: "profile.email", type: "email" },
+            { name: "bio", label: "profile.bio", type: "textarea" },
+            { name: "teaching_languages", label: "profile.teachingLanguages" },
+            { name: "specialization", label: "profile.specialization" },
+            { name: "student_levels", label: "profile.studentLevels" },
+            { name: "default_price", label: "profile.defaultPrice", type: "number", min: 0, step: 0.01, required: true },
+            { name: "currency", label: "profile.currency", type: "select", required: true, options: currencyOptions },
+          ]}
+        />
+        <p className="field-hint">{t("profile.emailHint")}</p>
+      </section>
+      <section className="panel">
+        <h2>{t("profile.inviteCode")}</h2>
+        <p>{t("profile.inviteHint")}</p>
+        <div className="invite-code-row">
+          <code>{inviteCode || "—"}</code>
+          {inviteCode ? <CopyCodeButton code={inviteCode} /> : null}
+        </div>
+        <DataForm action={generateTeacherInviteCodeAction} students={[]} buttonLabel="profile.generateCode" fields={[]} />
+      </section>
+    </div>
   );
 }

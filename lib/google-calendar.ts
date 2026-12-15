@@ -87,7 +87,7 @@ export function encryptGoogleToken(token: string) {
   ].join(".");
 }
 
-function decryptGoogleToken(value: string) {
+export function decryptGoogleToken(value: string) {
   const [version, encodedIv, encodedTag, encodedData] = value.split(".");
   if (version !== "v1" || !encodedIv || !encodedTag || !encodedData) {
     throw new Error("Stored Google Calendar credentials are invalid.");

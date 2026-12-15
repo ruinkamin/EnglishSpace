@@ -5,6 +5,7 @@ import {
   TutorOverview,
 } from "@/components/dashboard-overview";
 import { getWorkspaceContext } from "@/lib/workspace";
+import { normalizeCurrency } from "@/lib/currency";
 
 export default async function DashboardPage() {
   const context = await getWorkspaceContext();
@@ -28,7 +29,7 @@ export default async function DashboardPage() {
       throw error;
     }
 
-    const currency = settings.data?.currency ?? "RUB";
+    const currency = normalizeCurrency(settings.data?.currency);
     const income = (payments.data ?? []).reduce(
       (sum, payment) => payment.currency === currency ? sum + Number(payment.amount) : sum,
       0,

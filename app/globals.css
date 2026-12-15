@@ -2874,3 +2874,8 @@ textarea {
 .month-cell.today { outline: 2px solid #6d5cff; }
 .month-cell small { font-weight: 700; color: #5b4bdb; }
 .payment-balance span { flex-wrap: wrap; }
+
+.badge{display:inline-block;margin-left:.5rem;padding:.1rem .6rem;border-radius:999px;background:#ede9fe;color:#5b21b6;font-size:.75rem;font-weight:600}
+.teacher-photo{width:96px;height:96px;object-fit:cover;border-radius:50%;margin-bottom:.75rem}
+.invite-code-row{display:flex;gap:.75rem;align-items:center;margin:.5rem 0 1rem}
+.invite-code-row code{font-size:1.25rem;font-weight:700;letter-spacing:.1em}

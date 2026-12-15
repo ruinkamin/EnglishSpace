@@ -13,6 +13,8 @@ import {
   syncGoogleLessonEvent,
 } from "@/lib/google-calendar";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
+import { normalizeCurrency } from "@/lib/currency";
+import { connectIcalFeed, disconnectIcalFeed, getIcalBusyPeriods, isExternallyBusy } from "@/lib/ical";
 import { getWorkspaceContext, requireTutor } from "@/lib/workspace";
 
 function text(data: FormData, key: string, label: string, maxLength = 1000) {
@@ -295,6 +297,9 @@ export async function createLessonAction(data: FormData): Promise<ActionResult> 
       throw new Error("Ученик не найден в вашем пространстве.");
     }
     const snapshot = await ensureGoogleTimeIsFree(current, startsAt, endsAt);
+    if (await isExternallyBusy(current.workspaceId, startsAt, endsAt)) {
+      throw new Error("Это время занято в вашем внешнем календаре Google (iCal).");
+    }
     const { data: lessonId, error } = await createSupabaseAdminClient().rpc("server_create_lesson", {
       target_workspace: current.workspaceId,
       actor: current.user.id,
@@ -331,7 +336,7 @@ export async function createBookingAction(data: FormData): Promise<ActionResult>
     }
     const startsAt = dateValue(data, "starts_at", "Дата и время");
     const { data: student, error: studentError } = await current.supabase
-      .from("students").select("id").eq("auth_user_id", current.user.id)
+      .from("students").select("id, lesson_minutes").eq("auth_user_id", current.user.id)
       .eq("workspace_id", current.workspaceId).maybeSingle();
     if (studentError) {
       throw studentError;
@@ -348,9 +353,12 @@ export async function createBookingAction(data: FormData): Promise<ActionResult>
     if (!settings) {
       throw new Error("Настройки занятия не найдены.");
     }
-    const minutes = settings.lesson_minutes;
+    const minutes = student.lesson_minutes ?? settings.lesson_minutes;
     const endsAt = new Date(new Date(startsAt).getTime() + minutes * 60_000).toISOString();
     const snapshot = await ensureGoogleTimeIsFree(current, startsAt, endsAt);
+    if (await isExternallyBusy(current.workspaceId, startsAt, endsAt)) {
+      throw new Error("Это время занято в вашем внешнем календаре Google (iCal).");
+    }
     const { error } = await createSupabaseAdminClient().rpc("server_create_booking", {
       target_workspace: current.workspaceId,
       actor: current.user.id,
@@ -390,6 +398,9 @@ export async function reviewBookingAction(data: FormData): Promise<ActionResult>
         throw new Error("Заявка не найдена или уже обработана.");
       }
       const snapshot = await ensureGoogleTimeIsFree(current, booking.starts_at, booking.ends_at);
+    if (await isExternallyBusy(current.workspaceId, booking.starts_at, booking.ends_at)) {
+      throw new Error("Это время занято в вашем внешнем календаре Google (iCal).");
+    }
       const { error } = await createSupabaseAdminClient().rpc("server_review_booking", {
         target_workspace: current.workspaceId, actor: current.user.id, target_booking: id,
         decision, target_message: "", expected_tutor: snapshot?.tutorId ?? null,
@@ -512,6 +523,9 @@ export async function rescheduleLessonAction(data: FormData): Promise<ActionResu
       ? lesson.google_event_id
       : null;
     const snapshot = await ensureGoogleTimeIsFree(current, startsAt, endsAt, ignoredEventId);
+    if (await isExternallyBusy(current.workspaceId, startsAt, endsAt)) {
+      throw new Error("Это время занято в вашем внешнем календаре Google (iCal).");
+    }
     const { error } = await createSupabaseAdminClient().rpc("server_change_lesson", {
       target_workspace: current.workspaceId,
       actor: current.user.id,
@@ -724,11 +738,14 @@ export async function createPaymentAction(data: FormData): Promise<ActionResult>
   return run(async () => {
     const current = await context();
     requireTutor(current.role);
+    const { data: wsSettings } = await current.supabase.from("workspace_settings")
+      .select("currency").eq("workspace_id", current.workspaceId).maybeSingle();
+    const wsCurrency = normalizeCurrency(wsSettings?.currency);
     const { error } = await current.supabase.from("payments").insert({
       workspace_id: current.workspaceId,
       student_id: text(data, "student_id", "Ученик", 80),
       amount: positiveNumber(data, "amount", "Сумма"),
-      currency: optionalText(data, "currency", 3).toUpperCase() || "RUB",
+      currency: normalizeCurrency(optionalText(data, "currency", 3), wsCurrency),
       description: optionalText(data, "description", 500),
       status: "confirmed",
       paid_at: new Date().toISOString(),
@@ -952,11 +969,11 @@ export async function saveWorkspaceSettingsAction(data: FormData): Promise<Actio
     requireTutor(current.role);
     const lessonMinutes = Number(data.get("lesson_minutes"));
     const price = Number(data.get("price_per_lesson"));
-    const currency = text(data, "currency", "Валюта", 3).toUpperCase();
+    const currency = normalizeCurrency(text(data, "currency", "Валюта", 3));
     if (!Number.isInteger(lessonMinutes) || lessonMinutes < 15 || lessonMinutes > 240) {
       throw new Error("Длительность занятия должна быть от 15 до 240 минут.");
     }
-    if (!Number.isFinite(price) || price < 0 || !/^[A-Z]{3}$/.test(currency)) {
+    if (!Number.isFinite(price) || price < 0) {
       throw new Error("Проверьте стоимость и код валюты.");
     }
     const { error } = await current.supabase.from("workspace_settings").update({
@@ -969,6 +986,7 @@ export async function saveWorkspaceSettingsAction(data: FormData): Promise<Actio
     if (error) {
       throw error;
     }
+    await current.supabase.from("workspaces").update({ currency }).eq("id", current.workspaceId);
     revalidatePath("/dashboard/settings");
     return { ok: true, message: "Настройки сохранены." };
   });
@@ -1072,13 +1090,27 @@ export async function updateStudentAction(data: FormData): Promise<ActionResult>
     if (!["Pre-A1", "A1", "A2", "B1", "B2", "C1", "C2"].includes(level)) {
       throw new Error("Укажите корректный уровень английского.");
     }
+    const studentId = text(data, "student_id", "Ученик", 80);
+    const priceRaw = optionalText(data, "lesson_price", 20);
+    const lessonPrice = priceRaw === "" ? null : Number(priceRaw);
+    if (lessonPrice !== null && (!Number.isFinite(lessonPrice) || lessonPrice < 0 || lessonPrice > 100000)) {
+      throw new Error("Укажите корректную цену занятия ученика.");
+    }
+    const minutesRaw = optionalText(data, "lesson_minutes", 10);
+    const lessonMinutes = minutesRaw === "" ? null : Number(minutesRaw);
+    if (lessonMinutes !== null && (!Number.isInteger(lessonMinutes) || lessonMinutes < 15 || lessonMinutes > 240)) {
+      throw new Error("Длительность занятия — целое число от 15 до 240 минут.");
+    }
     const { error } = await current.supabase.from("students").update({
       full_name: text(data, "full_name", "Имя ученика", 160),
       email: optionalText(data, "email", 254) || null,
       english_level: level,
       learning_goals: optionalText(data, "learning_goals", 2000),
+      lesson_price: lessonPrice,
+      lesson_minutes: lessonMinutes,
+      needs_setup: false,
       updated_at: new Date().toISOString(),
-    }).eq("id", text(data, "student_id", "Ученик", 80)).eq("workspace_id", current.workspaceId);
+    }).eq("id", studentId).eq("workspace_id", current.workspaceId);
     if (error) { throw error; }
     revalidatePath("/dashboard/students");
     return { ok: true, message: "Профиль ученика обновлён." };
@@ -1200,8 +1232,13 @@ export async function sendPaymentReminderAction(data: FormData): Promise<ActionR
     if (!student?.auth_user_id) { throw new Error("error.recipientNoAccount"); }
     const { data: template } = await current.supabase.from("message_templates")
       .select("body").eq("workspace_id", current.workspaceId).eq("category", "payment_reminder").maybeSingle();
+    const { data: reminderSettings } = await current.supabase.from("workspace_settings")
+      .select("currency, price_per_lesson").eq("workspace_id", current.workspaceId).maybeSingle();
+    const reminderCurrency = normalizeCurrency(reminderSettings?.currency);
     const body = (template?.body || "Hello {name}, this is a friendly reminder about payment for your lessons. Please check your balance on the Payments page and let me know if you have already paid. Thank you!")
-      .replace("{name}", student.full_name);
+      .replaceAll("{name}", student.full_name)
+      .replaceAll("{currency}", reminderCurrency)
+      .replaceAll("{price}", String(reminderSettings?.price_per_lesson ?? 0));
     const { error } = await current.supabase.from("messages").insert({
       workspace_id: current.workspaceId,
       sender_id: current.user.id,
@@ -1220,5 +1257,132 @@ export async function sendPaymentReminderAction(data: FormData): Promise<ActionR
     revalidatePath("/dashboard/payments");
     revalidatePath("/dashboard/messages");
     return { ok: true, message: "Напоминание об оплате отправлено ученику." };
+  });
+}
+
+export async function saveTeacherProfileAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const firstName = optionalText(data, "first_name", 80);
+    const lastName = optionalText(data, "last_name", 80);
+    const fullName = `${firstName} ${lastName}`.trim();
+    if (!fullName) {
+      throw new Error("Укажите имя и фамилию.");
+    }
+    const priceRaw = optionalText(data, "default_price", 20);
+    const price = priceRaw === "" ? 0 : Number(priceRaw);
+    if (!Number.isFinite(price) || price < 0 || price > 100000) {
+      throw new Error("Укажите корректную цену занятия.");
+    }
+    const currency = normalizeCurrency(optionalText(data, "currency", 3));
+    const email = optionalText(data, "email", 200).toLowerCase();
+    const { error } = await current.supabase.from("profiles").update({
+      full_name: fullName,
+      bio: optionalText(data, "bio", 1000),
+      teaching_languages: optionalText(data, "teaching_languages", 300),
+      specialization: optionalText(data, "specialization", 300),
+      student_levels: optionalText(data, "student_levels", 300),
+    }).eq("id", current.user.id);
+    if (error) {
+      throw error;
+    }
+    await current.supabase.from("workspace_settings")
+      .update({ price_per_lesson: price, currency }).eq("workspace_id", current.workspaceId);
+    await current.supabase.from("workspaces").update({ currency }).eq("id", current.workspaceId);
+    let warning: string | undefined;
+    if (email && email !== (current.user.email ?? "").toLowerCase()) {
+      const { error: emailError } = await current.supabase.auth.updateUser({ email });
+      if (emailError) {
+        warning = "Профиль сохранён, но адрес почты изменить не удалось: подтверждение смены почты отправлено по Supabase.";
+      }
+    }
+    revalidatePath("/dashboard/profile");
+    return { ok: true, message: "Профиль сохранён.", ...(warning ? { warning } : {}) };
+  });
+}
+
+export async function uploadTeacherPhotoAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const file = data.get("photo");
+    if (!(file instanceof File) || file.size === 0) {
+      throw new Error("Выберите файл фотографии.");
+    }
+    const types: Record<string, string> = {
+      "image/jpeg": "jpg",
+      "image/png": "png",
+      "image/webp": "webp",
+    };
+    const ext = types[file.type];
+    if (!ext) {
+      throw new Error("Поддерживаются фотографии JPG, PNG и WebP.");
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      throw new Error("Размер фотографии — не более 5 МБ.");
+    }
+    const path = `${current.user.id}/photo-${Date.now()}.${ext}`;
+    const admin = createSupabaseAdminClient();
+    const { error: uploadError } = await admin.storage.from("avatars").upload(path, file, { upsert: true, contentType: file.type });
+    if (uploadError) {
+      throw uploadError;
+    }
+    const { data: publicData } = admin.storage.from("avatars").getPublicUrl(path);
+    const { error } = await current.supabase.from("profiles")
+      .update({ photo_url: publicData.publicUrl }).eq("id", current.user.id);
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/profile");
+    return { ok: true, message: "Фотография обновлена." };
+  });
+}
+
+export async function generateTeacherInviteCodeAction(_data?: FormData): Promise<ActionResult> { void _data;
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const code = randomBytes(6).toString("hex").toUpperCase();
+    const { error } = await createSupabaseAdminClient().from("workspaces")
+      .update({ student_invite_code: code }).eq("id", current.workspaceId);
+    if (error) {
+      throw error;
+    }
+    revalidatePath("/dashboard/profile");
+    return { ok: true, message: "Код приглашения обновлён.", data: { inviteCode: code } };
+  });
+}
+
+export async function connectIcalAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    await connectIcalFeed(current.workspaceId, text(data, "ical_url", "Ссылка iCal", 2000));
+    revalidatePath("/dashboard/settings");
+    revalidatePath("/dashboard/calendar");
+    return { ok: true, message: "Календарь iCal подключён. Занятые периоды будут блокировать бронирования." };
+  });
+}
+
+export async function disconnectIcalAction(_data?: FormData): Promise<ActionResult> { void _data;
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    await disconnectIcalFeed(current.workspaceId);
+    revalidatePath("/dashboard/settings");
+    revalidatePath("/dashboard/calendar");
+    return { ok: true, message: "Календарь iCal отключён." };
+  });
+}
+
+export async function refreshIcalAction(_data?: FormData): Promise<ActionResult> { void _data;
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    await getIcalBusyPeriods(current.workspaceId, true);
+    revalidatePath("/dashboard/settings");
+    revalidatePath("/dashboard/calendar");
+    return { ok: true, message: "Занятые периоды iCal обновлены." };
   });
 }

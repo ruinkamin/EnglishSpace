@@ -24,8 +24,8 @@ async function aiContext() {
     throw new Error("Сессия истекла. Войдите снова.");
   }
   requireTutor(context.role);
-  if (!process.env.OPENAI_API_KEY) {
-    throw new Error("ИИ не настроен: добавьте OPENAI_API_KEY в серверное окружение.");
+  if (!process.env.AI_API_KEY && !process.env.OPENAI_API_KEY) {
+    throw new Error("ИИ не настроен: добавьте AI_API_KEY (или OPENAI_API_KEY) в серверное окружение Vercel.");
   }
 
   const { data: settings, error } = await context.supabase.from("workspace_settings")
@@ -106,7 +106,7 @@ export async function checkHomeworkWithAIAction(data: FormData): Promise<ActionR
       throw new Error("Сначала разрешите ИИ для этого ученика в его профиле.");
     }
 
-    const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+    const client = new OpenAI({ apiKey: process.env.AI_API_KEY ?? process.env.OPENAI_API_KEY });
     const prompt = [
       `Ученик: ${student.full_name ?? "не указано"}`,
       `Задание: ${homework.title}`,
@@ -179,7 +179,7 @@ export async function analyzeLessonTranscriptAction(data: FormData): Promise<Act
       throw new Error("Сначала разрешите ИИ для этого ученика в его профиле.");
     }
 
-    const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+    const client = new OpenAI({ apiKey: process.env.AI_API_KEY ?? process.env.OPENAI_API_KEY });
     const response = await client.responses.create({
       model: process.env.OPENAI_MODEL || "gpt-4.1-mini",
       input: [

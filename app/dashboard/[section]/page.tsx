@@ -2,6 +2,8 @@ import { notFound, redirect } from "next/navigation";
 import { ModulePage, type ModuleKey } from "@/components/module-page";
 import { getGoogleCalendarConnection } from "@/lib/google-calendar";
 import { getWorkspaceContext } from "@/lib/workspace";
+import { normalizeCurrency } from "@/lib/currency";
+import { getIcalBusyPeriods, getIcalConnection } from "@/lib/ical";
 
 const sections = new Set<ModuleKey>([
   "students",
@@ -16,6 +18,7 @@ const sections = new Set<ModuleKey>([
   "messages",
   "notifications",
   "settings",
+  "profile",
 ]);
 
 type DataRow = Record<string, unknown>;
@@ -45,7 +48,7 @@ export default async function DashboardSectionPage({
   if (current.role === "parent") {
     redirect("/dashboard");
   }
-  if (current.role !== "tutor" && ["students", "bookings", "settings"].includes(section)) {
+  if (current.role !== "tutor" && ["students", "bookings", "settings", "profile"].includes(section)) {
     redirect("/dashboard");
   }
 
@@ -74,6 +77,10 @@ export default async function DashboardSectionPage({
   let records: DataRow[] = [];
   let paymentBalances: { student_id: string; full_name: string; paid_lessons: number | null; used_lessons: number; remaining: number | null; currency: string }[] = [];
   let paymentTemplate = "";
+  let teacherProfile: DataRow | null = null;
+  let inviteCode = "";
+  let icalStatus: DataRow | null = null;
+  let icalBusyPeriods: { start: string; end: string }[] = [];
   let availability: DataRow[] = [];
   let blockedPeriods: DataRow[] = [];
   let attendanceRecords: DataRow[] = [];
@@ -83,7 +90,7 @@ export default async function DashboardSectionPage({
 
   if (section === "students") {
     const result = await supabase.from("students")
-      .select("id, auth_user_id, student_code, full_name, email, english_level, learning_goals, ai_enabled, status, created_at")
+      .select("id, auth_user_id, student_code, full_name, email, english_level, learning_goals, ai_enabled, status, created_at, lesson_price, lesson_minutes, needs_setup")
       .eq("workspace_id", workspaceId)
       .order("created_at", { ascending: false });
     raise(result.error);
@@ -276,7 +283,7 @@ export default async function DashboardSectionPage({
         ...(payments.data ?? []).map((payment) => ({ ...payment, record_type: "payment" })),
         ...(confirmations.data ?? []).map((confirmation) => ({
           ...confirmation,
-          currency: "RUB",
+          currency: normalizeCurrency(undefined),
           description: confirmation.details,
           record_type: "confirmation",
         })),
@@ -299,7 +306,7 @@ export default async function DashboardSectionPage({
         ...(payments.data ?? []).map((payment) => ({ ...payment, record_type: "payment" })),
         ...(confirmations.data ?? []).map((confirmation) => ({
           ...confirmation,
-          currency: "RUB",
+          currency: normalizeCurrency(undefined),
           description: confirmation.details,
           record_type: "confirmation",
         })),
@@ -314,7 +321,7 @@ export default async function DashboardSectionPage({
     ]);
     raise(settingsResult.error ?? attendanceResult.error);
     const price = Number(settingsResult.data?.price_per_lesson ?? 0);
-    const currency = String(settingsResult.data?.currency ?? "RUB");
+    const currency = normalizeCurrency(settingsResult.data?.currency);
     const balanceNames = new Map<string, string>();
     for (const row of records) {
       const sid = String(row.student_id ?? "");
@@ -408,6 +415,18 @@ export default async function DashboardSectionPage({
     records = result.data ?? [];
   }
 
+  if (section === "profile") {
+    const [profileResult, settingsResult, workspaceResult] = await Promise.all([
+      supabase.from("profiles").select("*").eq("id", user.id).maybeSingle(),
+      supabase.from("workspace_settings").select("*").eq("workspace_id", workspaceId).maybeSingle(),
+      supabase.from("workspaces").select("student_invite_code").eq("id", workspaceId).maybeSingle(),
+    ]);
+    raise(profileResult.error ?? settingsResult.error ?? workspaceResult.error);
+    teacherProfile = profileResult.data ? { ...profileResult.data, email: user.email ?? "" } : null;
+    settings = settingsResult.data;
+    inviteCode = String(workspaceResult.data?.student_invite_code ?? "");
+  }
+
   if (section === "settings") {
     const [settingsResult, availabilityResult] = await Promise.all([
       supabase.from("workspace_settings").select("*").eq("workspace_id", workspaceId).maybeSingle(),
@@ -422,6 +441,8 @@ export default async function DashboardSectionPage({
     raise(templateResult.error);
     paymentTemplate = String(templateResult.data?.body ?? "");
     googleConnection = await getGoogleCalendarConnection(current);
+    icalStatus = (await getIcalConnection(workspaceId)) as DataRow | null;
+    icalBusyPeriods = await getIcalBusyPeriods(workspaceId);
   }
 
   return (
@@ -439,6 +460,10 @@ export default async function DashboardSectionPage({
       googleStatus={calendar}
       paymentBalances={paymentBalances}
       paymentTemplate={paymentTemplate}
+      teacherProfile={teacherProfile}
+      inviteCode={inviteCode}
+      icalStatus={icalStatus}
+      icalBusyPeriods={icalBusyPeriods}
     />
   );
 }

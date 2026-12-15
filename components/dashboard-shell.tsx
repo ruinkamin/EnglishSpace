@@ -19,7 +19,8 @@ const tutorLinks = [
   ["nav.library", "/dashboard/library"],
   ["nav.reports", "/dashboard/reports"],
   ["nav.messages", "/dashboard/messages"],
-  ["nav.settings", "/dashboard/settings"],
+  ["nav.profile", "/dashboard/profile"],
+        ["nav.settings", "/dashboard/settings"],
 ] as const;
 
 const studentLinks = [

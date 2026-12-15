@@ -60,7 +60,8 @@ All names are listed without credentials in [`.env.example`](./.env.example):
 | `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Alternative public key variable; takes precedence when both are set. |
 | `SUPABASE_SERVICE_ROLE_KEY` | Required server-only Supabase service-role key; bypasses RLS. Never expose to clients. |
 | `NEXT_PUBLIC_SITE_URL` | Fallback application origin for authentication redirects. Auth emails prefer the origin of the request, so production links use the deployed domain even if this is unset. Defaults to `http://localhost:3000`. |
-| `OPENAI_API_KEY` | Optional server-side key for AI drafts. |
+| `AI_API_KEY` | Optional server-side key for AI drafts (Vercel Production). `OPENAI_API_KEY` is accepted as a fallback. |
+| `OPENAI_API_KEY` | Legacy fallback name for the same OpenAI key. |
 | `OPENAI_MODEL` | Optional AI model; defaults to `gpt-4.1-mini`. |
 | `GOOGLE_CLIENT_ID` | Google OAuth client ID; leave unset during initial testing. |
 | `GOOGLE_CLIENT_SECRET` | Server-only Google OAuth secret; leave unset during initial testing. |
@@ -68,6 +69,14 @@ All names are listed without credentials in [`.env.example`](./.env.example):
 | `APP_ENCRYPTION_KEY` | Server-only token encryption key; exactly 32 bytes encoded as base64 or 64 hexadecimal characters. |
 
 Google setup must not be used with real accounts yet. Later testing will require enabling the Google Calendar API, configuring the OAuth consent screen and test users as appropriate, and creating a web OAuth client with the exact callback URI, e.g. `http://localhost:3000/api/integrations/google/callback`. Generate a unique key locally with `openssl rand -base64 32`; store it securely and keep it stable across restarts. Losing or changing it makes existing encrypted tokens unreadable. Each tutor must authorize their own Google account; real OAuth has not yet been tested.
+
+## Currency, teacher profile, student codes and iCal (migration 005)
+
+Apply `supabase/migrations/202612090005_currency_profile_ical.sql` in the Supabase SQL editor (incremental, non-destructive). It restricts new currencies to UAH/USD/EUR, adds teacher profile fields and an `avatars` storage bucket, per-student lesson price/duration, a workspace student invitation code, and encrypted read-only iCal connections.
+
+- Tutors manage name, photo, bio, teaching languages, specialization, student levels, default price and currency on **Profile** (`/dashboard/profile`), together with the invitation code students enter at registration. Payment reminder templates also support `{currency}` and `{price}`.
+- Students registering with a code appear in the tutor's Students list marked "New student"; the tutor then sets their individual price, duration, level and goals.
+- For Google Calendar, paste the secret iCal address from Google Calendar settings (Settings → your calendar → Integrate calendar) into **Settings** — not the `cid=` viewing link. Busy periods block new bookings; titles/details are never stored or shown. This is read-only and separate from the optional two-way Google OAuth sync.
 
 ## Validation
 
