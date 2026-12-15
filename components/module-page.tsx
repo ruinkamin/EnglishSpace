@@ -40,7 +40,14 @@ import {
   sendMessageAction,
   submitHomeworkAction,
   submitPaymentConfirmationAction,
+  createLibraryFolderAction,
+  deleteLibraryItemAction,
+  deleteVocabularyAction,
+  savePaymentReminderTemplateAction,
+  sendPaymentReminderAction,
   toggleVocabularyAction,
+  updateStudentAction,
+  updateVocabularyAction,
   updateStudentStatusAction,
   uploadLibraryFileAction,
 } from "@/app/actions/data";
@@ -414,6 +421,8 @@ export function ModulePage({
   aiReports = [],
   googleConnection = null,
   googleStatus,
+  paymentBalances = [],
+  paymentTemplate = "",
 }: {
   section: ModuleKey;
   role: WorkspaceRole;
@@ -426,6 +435,8 @@ export function ModulePage({
   aiReports?: Row[];
   googleConnection?: GoogleCalendarConnection | null;
   googleStatus?: string;
+  paymentBalances?: PaymentBalance[];
+  paymentTemplate?: string;
 }) {
   return (
     <div className="module-page">
@@ -436,7 +447,7 @@ export function ModulePage({
       {section === "bookings" && <BookingsModule role={role} records={records} />}
       {section === "homework" && <HomeworkModule role={role} records={records} students={students} />}
       {section === "vocabulary" && <VocabularyModule role={role} records={records} students={students} />}
-      {section === "payments" && <PaymentsModule role={role} records={records} students={students} />}
+      {section === "payments" && <PaymentsModule role={role} records={records} students={students} balances={paymentBalances} />}
       {section === "library" && <LibraryModule role={role} records={records} students={students} />}
       {section === "reports" && <ReportsModule role={role} records={records} students={students} />}
       {section === "messages" && <MessagesModule records={records} students={students} role={role} />}
@@ -447,6 +458,7 @@ export function ModulePage({
           availability={availability ?? []}
           googleConnection={googleConnection}
           googleStatus={googleStatus}
+          paymentTemplate={paymentTemplate}
         />
       )}
     </div>
@@ -516,6 +528,27 @@ function StudentsModule({ records }: { records: Row[] }) {
                       fields={[{ name: "body", label: "student.noteLabel", type: "textarea", required: true }]}
                     />
                   </details>
+                  <details className="private-note-editor">
+                    <summary>{t("student.edit")}</summary>
+                    <DataForm
+                      action={updateStudentAction}
+                      students={[]}
+                      hiddenFields={{ student_id: value(student, "id") }}
+                      buttonLabel="common.save"
+                      initialValues={{
+                        full_name: value(student, "full_name"),
+                        email: value(student, "email"),
+                        english_level: value(student, "english_level") || "A1",
+                        learning_goals: value(student, "learning_goals"),
+                      }}
+                      fields={[
+                        { name: "full_name", label: "field.name", required: true },
+                        { name: "email", label: "field.email", type: "email" },
+                        { name: "english_level", label: "field.level", type: "select", required: true, options: levelOptions },
+                        { name: "learning_goals", label: "field.learningGoals", type: "textarea" },
+                      ]}
+                    />
+                  </details>
                 </article>
               );
             })}
@@ -574,6 +607,7 @@ function CalendarModule({
           </div>
         </section>
       )}
+      <MonthCalendar records={records} />
       <div className="module-layout calendar-bottom-layout">
         <section className="panel module-main">
           <div className="panel-heading"><div><h2>{t(role === "tutor" ? "calendar.lessons" : "calendar.myLessons")}</h2><p>{t("calendar.recordsDescription")}</p></div></div>
@@ -908,7 +942,21 @@ function VocabularyModule({
                 {value(word, "example") && <blockquote>{value(word, "example")}</blockquote>}
                 <footer>{role === "tutor" ? student?.full_name ?? t("common.student") : value(word, "category") || t("vocabulary.personal")}
                   {role === "student" && <ActionButton label={value(word, "learned") === "Да" ? "vocabulary.review" : "vocabulary.know"} action={toggleVocabularyAction} data={{ id: value(word, "id"), learned: value(word, "learned") !== "Да" ? "true" : "false" }} secondary />}
+                  <ActionButton label={value(word, "learned") === "Да" ? "vocabulary.review" : "vocabulary.know"} action={toggleVocabularyAction} data={{ id: value(word, "id"), learned: value(word, "learned") !== "Да" ? "true" : "false" }} secondary />
+                  <ActionButton label="common.delete" action={deleteVocabularyAction} data={{ id: value(word, "id") }} confirmMessage="common.deleteConfirm" secondary />
                 </footer>
+                {role === "tutor" && (
+                  <details className="private-note-editor">
+                    <summary>{t("vocabulary.edit")}</summary>
+                    <DataForm action={updateVocabularyAction} students={[]} hiddenFields={{ id: value(word, "id") }} buttonLabel="common.save" initialValues={{ term: value(word, "term"), translation: value(word, "translation"), transcription: value(word, "transcription"), example: value(word, "example"), category: value(word, "category") }} fields={[
+                      { name: "term", label: "field.term", required: true },
+                      { name: "translation", label: "field.translation" },
+                      { name: "transcription", label: "field.transcription" },
+                      { name: "example", label: "field.example", type: "textarea" },
+                      { name: "category", label: "field.category" },
+                    ]} />
+                  </details>
+                )}
               </article>
             );
           })}
@@ -932,20 +980,36 @@ function VocabularyModule({
   );
 }
 
+type PaymentBalance = { student_id: string; full_name: string; paid_lessons: number | null; used_lessons: number; remaining: number | null; currency: string };
+
 function PaymentsModule({
   role,
   records,
   students,
+  balances = [],
 }: {
   role: WorkspaceRole;
   records: Row[];
   students: StudentOption[];
+  balances?: PaymentBalance[];
 }) {
   const { locale, t, date } = useLocalizedText();
   return (
     <div className="module-layout">
       <section className="panel module-main">
         <div className="panel-heading"><div><h2>{t("payments.history")}</h2><p>{t("payments.help")}</p></div></div>
+        {balances.length > 0 && (
+          <div className="availability-list payment-balance">
+            <strong>{t("payments.balanceTitle")}</strong>
+            {balances.map((balance) => (
+              <span key={balance.student_id}>
+                {balance.full_name || t("common.student")} · {t("payments.paidLessons")}: {balance.paid_lessons ?? "—"} · {t("payments.usedLessons")}: {balance.used_lessons} · {t("payments.remainingLessons")}: <b>{balance.remaining ?? "—"}</b>
+                {role === "tutor" && <ActionButton label="payments.remind" action={sendPaymentReminderAction} data={{ student_id: balance.student_id }} secondary />}
+              </span>
+            ))}
+            {balances.some((balance) => balance.paid_lessons === null) && <small>{t("payments.noPrice")}</small>}
+          </div>
+        )}
         {records.length ? <div className="record-list">
           {records.map((payment) => {
             const student = payment.students as { full_name?: string } | null;
@@ -1026,6 +1090,8 @@ function LibraryModule({
   students: StudentOption[];
 }) {
   const { t } = useLocalizedText();
+  const folderOptions = records.filter((item) => value(item, "item_type") === "folder")
+    .map((folder) => ({ value: value(folder, "id"), label: value(folder, "title") }));
   return (
     <div className="module-layout">
       <section className="panel module-main">
@@ -1041,6 +1107,9 @@ function LibraryModule({
                   <small>{value(item, "mime_type") || t("library.folder")} {student ? `· ${student.full_name}` : ""}</small>
                 </div>
                 {value(item, "signed_url") && <a className="text-link" href={value(item, "signed_url")} target="_blank" rel="noreferrer">{t("library.openFile")}</a>}
+                {role === "tutor" && (
+                  <ActionButton label="common.delete" action={deleteLibraryItemAction} data={{ id: value(item, "id") }} confirmMessage="common.deleteConfirm" secondary />
+                )}
                 {role === "tutor" && value(item, "item_type") === "file" && (
                   <DataForm action={assignLibraryItemAction} students={students} buttonLabel="library.assign" className="inline-form" fields={[
                     { name: "student_id", label: "field.student", required: true },
@@ -1056,9 +1125,15 @@ function LibraryModule({
           <h2>{t("library.upload")}</h2>
           <DataForm action={uploadLibraryFileAction} students={[]} buttonLabel="library.uploadButton" fields={[
             { name: "title", label: "field.material" },
+            ...(folderOptions.length ? [{ name: "parent_id", label: "field.parentFolder", type: "select" as const, options: folderOptions }] : []),
             { name: "file", label: "field.file", type: "file", required: true, accept: ".pdf,.docx,.jpg,.jpeg,.png,.webp,.mp3,.m4a,.wav" },
           ]} />
           <p className="module-help">{t("library.fileHelp")}</p>
+          <h3 className="subsection-title">{t("library.newFolder")}</h3>
+          <DataForm action={createLibraryFolderAction} students={[]} buttonLabel="library.createFolder" fields={[
+            { name: "title", label: "field.folderName", required: true },
+            ...(folderOptions.length ? [{ name: "parent_id", label: "field.parentFolder", type: "select" as const, options: folderOptions }] : []),
+          ]} />
         </section>
       )}
     </div>
@@ -1198,11 +1273,13 @@ function SettingsModule({
   availability,
   googleConnection,
   googleStatus,
+  paymentTemplate = "",
 }: {
   settings: Row | null;
   availability: Row[];
   googleConnection: GoogleCalendarConnection | null;
   googleStatus?: string;
+  paymentTemplate?: string;
 }) {
   const { locale, t } = useLocalizedText();
   return (
@@ -1247,6 +1324,13 @@ function SettingsModule({
           const weekday = weekdayOptions.find((option) => option.value === value(item, "weekday"))?.label ?? value(item, "weekday");
           return <span key={value(item, "id")}>{t(weekday)}: {value(item, "starts_at").slice(0, 5)}–{value(item, "ends_at").slice(0, 5)} · {t("common.minutes", { count: value(item, "lesson_minutes") })}</span>;
         })}</div>}
+      </section>
+      <section className="panel">
+        <h2>{t("settings.paymentReminder")}</h2>
+        <p className="module-help">{t("settings.paymentReminderHelp")}</p>
+        <DataForm action={savePaymentReminderTemplateAction} students={[]} buttonLabel="common.save" initialValues={{ body: paymentTemplate }} fields={[
+          { name: "body", label: "settings.paymentReminder", type: "textarea", required: true },
+        ]} />
       </section>
       <GoogleCalendarSettings connection={googleConnection} initialNotice={googleStatus} />
       <section className="panel settings-integration">
@@ -1306,6 +1390,46 @@ function AttendanceCalendar({ records }: { records: Row[] }) {
         <span><i className="missed" />{t("status.missed")}</span>
         <span><i className="cancelled_in_advance" />{t("status.cancelled_in_advance")}</span>
         <span><i className="rescheduled" />{t("status.rescheduled")}</span>
+      </div>
+    </section>
+  );
+}
+
+function MonthCalendar({ records }: { records: Row[] }) {
+  const { locale, t } = useLocalizedText();
+  const counts = new Map<string, number>();
+  for (const record of records) {
+    const raw = value(record, "starts_at");
+    const stamp = new Date(raw);
+    if (!Number.isNaN(stamp.getTime())) {
+      const key = stamp.toISOString().slice(0, 10);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  const today = new Date();
+  const year = today.getFullYear(); const month = today.getMonth();
+  const first = new Date(Date.UTC(year, month, 1));
+  const offset = (first.getUTCDay() + 6) % 7;
+  const daysInMonth = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
+  const cells = [
+    ...Array.from({ length: offset }, () => null),
+    ...Array.from({ length: daysInMonth }, (_, i) => i + 1),
+  ];
+  const todayKey = today.toISOString().slice(0, 10);
+  return (
+    <section className="panel calendar-module-panel">
+      <div className="panel-heading"><div><h2>{t("calendar.monthView")}</h2><p>{formatLocaleDate(locale, first, { month: "long", year: "numeric" })}</p></div></div>
+      <div className="month-grid">
+        {cells.map((day, index) => {
+          if (day === null) { return <span key={`empty-${index}`} className="month-cell empty" />; }
+          const key = new Date(Date.UTC(year, month, day)).toISOString().slice(0, 10);
+          const count = counts.get(key) ?? 0;
+          return (
+            <span key={key} className={`month-cell${count ? " has-lesson" : ""}${key === todayKey ? " today" : ""}`}>
+              <b>{day}</b>{count > 0 && <small>{count}</small>}
+            </span>
+          );
+        })}
       </div>
     </section>
   );

@@ -72,6 +72,8 @@ export default async function DashboardSectionPage({
   }
 
   let records: DataRow[] = [];
+  let paymentBalances: { student_id: string; full_name: string; paid_lessons: number | null; used_lessons: number; remaining: number | null; currency: string }[] = [];
+  let paymentTemplate = "";
   let availability: DataRow[] = [];
   let blockedPeriods: DataRow[] = [];
   let attendanceRecords: DataRow[] = [];
@@ -259,12 +261,12 @@ export default async function DashboardSectionPage({
     if (tutor) {
       const [payments, confirmations] = await Promise.all([
         supabase.from("payments")
-          .select("id, amount, currency, status, description, created_at, students(full_name)")
+          .select("id, student_id, amount, currency, status, description, created_at, students(full_name)")
           .eq("workspace_id", workspaceId)
           .order("created_at", { ascending: false })
           .limit(100),
         supabase.from("payment_confirmations")
-          .select("id, amount, status, details, created_at, students(full_name)")
+          .select("id, student_id, amount, status, details, created_at, students(full_name)")
           .eq("workspace_id", workspaceId)
           .order("created_at", { ascending: false })
           .limit(100),
@@ -282,12 +284,12 @@ export default async function DashboardSectionPage({
     } else if (studentId) {
       const [payments, confirmations] = await Promise.all([
         supabase.from("payments")
-          .select("id, amount, currency, status, description, created_at")
+          .select("id, student_id, amount, currency, status, description, created_at, students(full_name)")
           .eq("workspace_id", workspaceId)
           .eq("student_id", studentId)
           .order("created_at", { ascending: false }),
         supabase.from("payment_confirmations")
-          .select("id, amount, status, details, created_at")
+          .select("id, student_id, amount, status, details, created_at, students(full_name)")
           .eq("workspace_id", workspaceId)
           .eq("student_id", studentId)
           .order("created_at", { ascending: false }),
@@ -305,10 +307,42 @@ export default async function DashboardSectionPage({
     }
   }
 
+  if (section === "payments") {
+    const [settingsResult, attendanceResult] = await Promise.all([
+      supabase.from("workspace_settings").select("price_per_lesson, currency").eq("workspace_id", workspaceId).maybeSingle(),
+      supabase.from("attendance").select("student_id, status").eq("workspace_id", workspaceId).eq("status", "attended").limit(1000),
+    ]);
+    raise(settingsResult.error ?? attendanceResult.error);
+    const price = Number(settingsResult.data?.price_per_lesson ?? 0);
+    const currency = String(settingsResult.data?.currency ?? "RUB");
+    const balanceNames = new Map<string, string>();
+    for (const row of records) {
+      const sid = String(row.student_id ?? "");
+      const rel = row.students as { full_name?: string } | null;
+      if (sid && rel?.full_name) { balanceNames.set(sid, rel.full_name); }
+    }
+    const balanceStudents = tutor ? students : studentId ? [{ id: studentId, full_name: balanceNames.get(studentId) ?? "" }] : [];
+    paymentBalances = balanceStudents.map((student) => {
+      const sid = String(student.id);
+      const paid = records.filter((r) => String(r.student_id ?? "") === sid && r.record_type === "payment" && r.status === "confirmed")
+        .reduce((sum, r) => sum + Number(r.amount ?? 0), 0);
+      const used = (attendanceResult.data ?? []).filter((a) => String(a.student_id) === sid).length;
+      const paidLessons = price > 0 ? Math.floor(paid / price) : null;
+      return {
+        student_id: sid,
+        full_name: String(student.full_name || balanceNames.get(sid) || ""),
+        paid_lessons: paidLessons,
+        used_lessons: used,
+        remaining: paidLessons === null ? null : paidLessons - used,
+        currency,
+      };
+    });
+  }
+
   if (section === "library") {
     if (tutor) {
       const result = await supabase.from("library_items")
-        .select("id, title, item_type, storage_path, mime_type, file_size, created_at")
+        .select("id, parent_id, title, item_type, storage_path, mime_type, file_size, created_at")
         .eq("workspace_id", workspaceId)
         .order("created_at", { ascending: false })
         .limit(100);
@@ -316,7 +350,7 @@ export default async function DashboardSectionPage({
       records = result.data ?? [];
     } else if (studentId) {
       const result = await supabase.from("library_assignments")
-        .select("library_items(id, title, item_type, storage_path, mime_type, file_size)")
+        .select("library_items(id, parent_id, title, item_type, storage_path, mime_type, file_size)")
         .eq("workspace_id", workspaceId)
         .eq("student_id", studentId);
       raise(result.error);
@@ -383,6 +417,10 @@ export default async function DashboardSectionPage({
     raise(settingsResult.error ?? availabilityResult.error);
     settings = settingsResult.data;
     availability = availabilityResult.data ?? [];
+    const templateResult = await supabase.from("message_templates")
+      .select("body").eq("workspace_id", workspaceId).eq("category", "payment_reminder").maybeSingle();
+    raise(templateResult.error);
+    paymentTemplate = String(templateResult.data?.body ?? "");
     googleConnection = await getGoogleCalendarConnection(current);
   }
 
@@ -399,6 +437,8 @@ export default async function DashboardSectionPage({
       aiReports={aiReports}
       googleConnection={googleConnection}
       googleStatus={calendar}
+      paymentBalances={paymentBalances}
+      paymentTemplate={paymentTemplate}
     />
   );
 }

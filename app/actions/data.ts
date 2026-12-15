@@ -730,7 +730,8 @@ export async function createPaymentAction(data: FormData): Promise<ActionResult>
       amount: positiveNumber(data, "amount", "Сумма"),
       currency: optionalText(data, "currency", 3).toUpperCase() || "RUB",
       description: optionalText(data, "description", 500),
-      status: "pending",
+      status: "confirmed",
+      paid_at: new Date().toISOString(),
       created_by: current.user.id,
     });
     if (error) {
@@ -827,8 +828,10 @@ export async function uploadLibraryFileAction(data: FormData): Promise<ActionRes
       throw uploadError;
     }
 
+    const parentId = optionalText(data, "parent_id", 80) || null;
     const { error: itemError } = await current.supabase.from("library_items").insert({
       workspace_id: current.workspaceId,
+      parent_id: parentId,
       title: title || safeName,
       item_type: "file",
       storage_path: storagePath,
@@ -1058,5 +1061,164 @@ export async function markNotificationReadAction(notificationId: string): Promis
     revalidatePath("/dashboard/notifications");
     revalidatePath("/dashboard");
     return { ok: true, message: "Уведомление отмечено прочитанным." };
+  });
+}
+
+export async function updateStudentAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const level = text(data, "english_level", "Уровень английского", 20);
+    if (!["Pre-A1", "A1", "A2", "B1", "B2", "C1", "C2"].includes(level)) {
+      throw new Error("Укажите корректный уровень английского.");
+    }
+    const { error } = await current.supabase.from("students").update({
+      full_name: text(data, "full_name", "Имя ученика", 160),
+      email: optionalText(data, "email", 254) || null,
+      english_level: level,
+      learning_goals: optionalText(data, "learning_goals", 2000),
+      updated_at: new Date().toISOString(),
+    }).eq("id", text(data, "student_id", "Ученик", 80)).eq("workspace_id", current.workspaceId);
+    if (error) { throw error; }
+    revalidatePath("/dashboard/students");
+    return { ok: true, message: "Профиль ученика обновлён." };
+  });
+}
+
+export async function updateVocabularyAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const { error } = await current.supabase.from("vocabulary").update({
+      term: text(data, "term", "Слово или выражение", 120),
+      translation: optionalText(data, "translation", 500),
+      transcription: optionalText(data, "transcription", 200),
+      example: optionalText(data, "example", 1000),
+      category: optionalText(data, "category", 80),
+    }).eq("id", text(data, "id", "Слово", 80)).eq("workspace_id", current.workspaceId);
+    if (error) { throw error; }
+    revalidatePath("/dashboard/vocabulary");
+    return { ok: true, message: "Слово обновлено." };
+  });
+}
+
+export async function deleteVocabularyAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    const id = text(data, "id", "Слово", 80);
+    if (current.role !== "tutor") {
+      const { data: student } = await current.supabase.from("students")
+        .select("id").eq("auth_user_id", current.user.id).maybeSingle();
+      if (!student) { throw new Error("Профиль ученика не найден."); }
+      const { error } = await current.supabase.from("vocabulary").delete()
+        .eq("id", id).eq("workspace_id", current.workspaceId).eq("student_id", student.id);
+      if (error) { throw error; }
+    } else {
+      const { error } = await current.supabase.from("vocabulary").delete()
+        .eq("id", id).eq("workspace_id", current.workspaceId);
+      if (error) { throw error; }
+    }
+    revalidatePath("/dashboard/vocabulary");
+    return { ok: true, message: "Слово удалено." };
+  });
+}
+
+export async function createLibraryFolderAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const parentId = optionalText(data, "parent_id", 80) || null;
+    if (parentId) {
+      const { data: parent } = await current.supabase.from("library_items")
+        .select("item_type").eq("id", parentId).eq("workspace_id", current.workspaceId).maybeSingle();
+      if (!parent || parent.item_type !== "folder") { throw new Error("Родительская папка не найдена."); }
+    }
+    const { error } = await current.supabase.from("library_items").insert({
+      workspace_id: current.workspaceId,
+      parent_id: parentId,
+      title: text(data, "title", "Название папки", 180),
+      item_type: "folder",
+      created_by: current.user.id,
+    });
+    if (error) { throw error; }
+    revalidatePath("/dashboard/library");
+    return { ok: true, message: "Папка создана." };
+  });
+}
+
+export async function deleteLibraryItemAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const id = text(data, "id", "Материал", 80);
+    const { data: item } = await current.supabase.from("library_items")
+      .select("item_type, storage_path").eq("id", id).eq("workspace_id", current.workspaceId).maybeSingle();
+    if (!item) { throw new Error("Материал не найден."); }
+    if (item.item_type === "folder") {
+      const { count } = await current.supabase.from("library_items")
+        .select("id", { count: "exact", head: true })
+        .eq("parent_id", id).eq("workspace_id", current.workspaceId);
+      if (count && count > 0) { throw new Error("library.folderNotEmpty"); }
+    }
+    const { error } = await current.supabase.from("library_items").delete()
+      .eq("id", id).eq("workspace_id", current.workspaceId);
+    if (error) { throw error; }
+    if (item.storage_path) {
+      await current.supabase.storage.from("workspace-files").remove([item.storage_path]);
+    }
+    revalidatePath("/dashboard/library");
+    return { ok: true, message: "Материал удалён." };
+  });
+}
+
+export async function savePaymentReminderTemplateAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const body = text(data, "body", "Текст напоминания", 2000);
+    const { error } = await current.supabase.from("message_templates").upsert({
+      workspace_id: current.workspaceId,
+      title: "Payment reminder",
+      body,
+      category: "payment_reminder",
+      updated_at: new Date().toISOString(),
+    }, { onConflict: "workspace_id,title" });
+    if (error) { throw error; }
+    revalidatePath("/dashboard/settings");
+    return { ok: true, message: "Шаблон напоминания об оплате сохранён." };
+  });
+}
+
+export async function sendPaymentReminderAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const studentId = text(data, "student_id", "Ученик", 80);
+    const { data: student, error: studentError } = await current.supabase.from("students")
+      .select("full_name, auth_user_id").eq("id", studentId).eq("workspace_id", current.workspaceId).maybeSingle();
+    if (studentError) { throw studentError; }
+    if (!student?.auth_user_id) { throw new Error("error.recipientNoAccount"); }
+    const { data: template } = await current.supabase.from("message_templates")
+      .select("body").eq("workspace_id", current.workspaceId).eq("category", "payment_reminder").maybeSingle();
+    const body = (template?.body || "Hello {name}, this is a friendly reminder about payment for your lessons. Please check your balance on the Payments page and let me know if you have already paid. Thank you!")
+      .replace("{name}", student.full_name);
+    const { error } = await current.supabase.from("messages").insert({
+      workspace_id: current.workspaceId,
+      sender_id: current.user.id,
+      recipient_id: student.auth_user_id,
+      subject: "Payment reminder",
+      body,
+    });
+    if (error) { throw error; }
+    await current.supabase.from("notifications").insert({
+      workspace_id: current.workspaceId,
+      recipient_id: student.auth_user_id,
+      title: "Payment reminder",
+      body,
+      kind: "payment_reminder",
+    });
+    revalidatePath("/dashboard/payments");
+    revalidatePath("/dashboard/messages");
+    return { ok: true, message: "Напоминание об оплате отправлено ученику." };
   });
 }

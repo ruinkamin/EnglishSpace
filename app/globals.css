@@ -2866,3 +2866,11 @@ textarea {
     display: none;
   }
 }
+
+.month-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin-top: 14px; }
+.month-cell { display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 52px; padding: 8px 4px; border-radius: 12px; background: var(--surface-soft, #f3f4fb); font-size: 14px; }
+.month-cell.empty { background: transparent; }
+.month-cell.has-lesson { background: linear-gradient(135deg, #eef2ff, #e0e7ff); }
+.month-cell.today { outline: 2px solid #6d5cff; }
+.month-cell small { font-weight: 700; color: #5b4bdb; }
+.payment-balance span { flex-wrap: wrap; }
