@@ -88,7 +88,6 @@ export default async function DashboardSectionPage({
   let settings: DataRow | null = null;
   let googleConnection = null;
 
-  let schemaReady = true;
 
   if (section === "students") {
     const baseColumns = "id, auth_user_id, student_code, full_name, email, english_level, learning_goals, ai_enabled, status, created_at";
@@ -99,7 +98,6 @@ export default async function DashboardSectionPage({
       .eq("workspace_id", workspaceId)
       .order("created_at", { ascending: false });
     if (result.error) {
-      schemaReady = false;
       const fallback = await supabase.from("students")
         .select(baseColumns)
         .eq("workspace_id", workspaceId)
@@ -438,7 +436,6 @@ export default async function DashboardSectionPage({
     // student_invite_code exists only after migration 005; tolerate its absence.
     const workspaceResult = await supabase.from("workspaces").select("student_invite_code").eq("id", workspaceId).maybeSingle();
     if (workspaceResult.error) {
-      schemaReady = false;
     }
     teacherProfile = profileResult.data ? { ...profileResult.data, email: user.email ?? "" } : null;
     settings = settingsResult.data;
@@ -465,7 +462,6 @@ export default async function DashboardSectionPage({
 
   return (
     <ModulePage
-      schemaReady={schemaReady}
       section={section}
       role={role}
       records={records}

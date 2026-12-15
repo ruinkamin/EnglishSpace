@@ -436,7 +436,6 @@ export function ModulePage({
   inviteCode = "",
   icalStatus = null,
   icalBusyPeriods = [],
-  schemaReady = true,
 }: {
   section: ModuleKey;
   role: WorkspaceRole;
@@ -455,18 +454,10 @@ export function ModulePage({
   inviteCode?: string;
   icalStatus?: Row | null;
   icalBusyPeriods?: { start: string; end: string }[];
-  schemaReady?: boolean;
 }) {
-  const { t } = useLocalizedText();
   return (
     <div className="module-page">
       <SectionHeader section={section} />
-      {!schemaReady && (
-        <section className="configuration-note" role="alert">
-          <strong>{t("schema.title")}</strong>
-          <p>{t("schema.hint")}</p>
-        </section>
-      )}
       {section === "students" && role === "tutor" && <StudentsModule records={records} />}
       {section === "calendar" && <CalendarModule role={role} records={records} students={students} availability={availability ?? []} blockedPeriods={blockedPeriods} icalBusyPeriods={icalBusyPeriods} />}
       {section === "lessons" && <LessonsModule role={role} records={records} attendanceRecords={attendanceRecords} aiReports={aiReports} />}
@@ -1066,7 +1057,7 @@ function PaymentsModule({
               <article className="record-card" key={value(payment, "id")}>
                 <PaymentIcon />
                 <div className="record-main">
-                  <strong>{formatCurrency(locale, Number(value(payment, "amount")), value(payment, "currency") || "RUB")}</strong>
+                  <strong>{formatCurrency(locale, Number(value(payment, "amount")), value(payment, "currency") || "UAH")}</strong>
                   <small>{role === "tutor" ? student?.full_name ?? t("common.student") : date(value(payment, "created_at"), false)} · {value(payment, "description")}</small>
                 </div>
                 <StatusTag text={value(payment, "status")} />

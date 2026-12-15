@@ -7,6 +7,7 @@ import { LanguageSelector, useI18n } from "@/components/locale-provider";
 import { translateActionText } from "@/lib/i18n/action-text";
 import {
   passwordResetAction,
+  resendConfirmationAction,
   signInAction,
   signUpStudentAction,
   signUpTutorAction,
@@ -14,7 +15,7 @@ import {
   type ActionResult,
 } from "@/app/actions/auth";
 
-type AuthMode = "login" | "tutor" | "student" | "forgot" | "reset";
+type AuthMode = "login" | "tutor" | "student" | "forgot" | "reset" | "confirm";
 
 const headings: Record<AuthMode, { title: string; subtitle: string }> = {
   login: { title: "auth.login.title", subtitle: "auth.login.subtitle" },
@@ -22,6 +23,7 @@ const headings: Record<AuthMode, { title: string; subtitle: string }> = {
   student: { title: "auth.student.title", subtitle: "auth.student.subtitle" },
   forgot: { title: "auth.forgot.title", subtitle: "auth.forgot.subtitle" },
   reset: { title: "auth.reset.title", subtitle: "auth.reset.subtitle" },
+  confirm: { title: "auth.confirm.title", subtitle: "auth.confirm.subtitle" },
 };
 
 export function AuthForm({
@@ -35,6 +37,8 @@ export function AuthForm({
   const { locale, t } = useI18n();
   const [result, setResult] = useState<ActionResult | null>(null);
   const [pending, setPending] = useState(false);
+  const [lastEmail, setLastEmail] = useState("");
+  const [resendTick, setResendTick] = useState(0);
   const heading = headings[mode];
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -43,12 +47,17 @@ export function AuthForm({
     setResult(null);
 
     const formData = new FormData(event.currentTarget);
+    const emailValue = formData.get("email");
+    if (typeof emailValue === "string" && emailValue.trim()) {
+      setLastEmail(emailValue.trim());
+    }
     const action = {
       login: signInAction,
       tutor: signUpTutorAction,
       student: signUpStudentAction,
       forgot: passwordResetAction,
       reset: updatePasswordAction,
+      confirm: resendConfirmationAction,
     }[mode];
     const actionResult = await action(formData);
     setResult(actionResult);
@@ -94,7 +103,7 @@ export function AuthForm({
             <input name="email" type="email" autoComplete="email" required />
           </label>
         )}
-        {mode !== "forgot" && (
+        {mode !== "forgot" && mode !== "confirm" && (
           <label>
             {mode === "reset" ? t("auth.newPassword") : t("auth.password")}
             <input
@@ -112,7 +121,7 @@ export function AuthForm({
           </div>
         )}
         <button className="primary-button auth-submit" disabled={pending}>
-          {pending ? t("auth.wait") : mode === "login" ? t("auth.signIn") : mode === "forgot" ? t("auth.sendLink") : mode === "reset" ? t("auth.savePassword") : t("auth.createAccount")}
+          {pending ? t("auth.wait") : mode === "login" ? t("auth.signIn") : mode === "forgot" ? t("auth.sendLink") : mode === "reset" ? t("auth.savePassword") : mode === "confirm" ? t("auth.resend") : t("auth.createAccount")}
         </button>
       </form>
 
@@ -121,6 +130,11 @@ export function AuthForm({
           {translateActionText(locale, result.ok ? result.message ?? "" : result.error)}
         </p>
       )}
+
+      {((mode === "tutor" || mode === "student") && result?.ok && result.data?.session !== "true") ||
+      (mode === "login" && result && !result.ok && /not confirmed|email.*confirm/i.test(result.error)) ? (
+        <ResendConfirmation email={lastEmail} tick={resendTick} onSent={() => setResendTick((v) => v + 1)} />
+      ) : null}
 
       <div className="auth-footer">
         {mode === "login" ? (
@@ -138,5 +152,53 @@ export function AuthForm({
         )}
       </div>
     </section>
+  );
+}
+
+
+function ResendConfirmation({ email, tick, onSent }: { email: string; tick: number; onSent: () => void }) {
+  const { t } = useI18n();
+  const [feedback, setFeedback] = useState<ActionResult | null>(null);
+  const [cooldown, setCooldown] = useState(0);
+  const [sending, setSending] = useState(false);
+
+  async function send() {
+    if (!email || cooldown > 0 || sending) return;
+    setSending(true);
+    const formData = new FormData();
+    formData.set("email", email);
+    const res = await resendConfirmationAction(formData);
+    setFeedback(res);
+    setSending(false);
+    if (res.ok) {
+      onSent();
+      setCooldown(60);
+      const timer = window.setInterval(() => {
+        setCooldown((value) => {
+          if (value <= 1) {
+            window.clearInterval(timer);
+            return 0;
+          }
+          return value - 1;
+        });
+      }, 1000);
+    }
+  }
+
+  void tick;
+  return (
+    <div className="resend-confirmation">
+      <button type="button" className="secondary-button compact-button" onClick={send} disabled={sending || cooldown > 0 || !email}>
+        {sending ? t("auth.wait") : cooldown > 0 ? `${t("auth.resendWait")} ${cooldown}` : t("auth.resend")}
+      </button>
+      {feedback && (
+        <p className={feedback.ok ? "form-feedback success" : "form-feedback error"} role="status">
+          {feedback.ok ? t("auth.resendSent") : feedback.error}
+        </p>
+      )}
+      <p className="field-hint">
+        <Link href="/register/confirm-email">{t("auth.resend")}</Link>
+      </p>
+    </div>
   );
 }

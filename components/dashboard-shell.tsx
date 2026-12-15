@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 import { signOutAction } from "@/app/actions/auth";
 import { LanguageSelector, useI18n } from "@/components/locale-provider";
 import { ThemeSelector } from "@/components/theme-selector";
@@ -20,8 +21,7 @@ const tutorLinks = [
   ["nav.library", "/dashboard/library"],
   ["nav.reports", "/dashboard/reports"],
   ["nav.messages", "/dashboard/messages"],
-  ["nav.profile", "/dashboard/profile"],
-        ["nav.settings", "/dashboard/settings"],
+  ["nav.settings", "/dashboard/settings"],
 ] as const;
 
 const studentLinks = [
@@ -41,20 +41,48 @@ export function DashboardShell({
   children,
   role,
   fullName,
+  avatarUrl = "",
 }: {
   children: React.ReactNode;
   role: WorkspaceRole;
   fullName: string;
+  avatarUrl?: string;
 }) {
   const pathname = usePathname();
   const { t } = useI18n();
   const links = role === "tutor" ? tutorLinks : studentLinks;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
   const initials = fullName
     .split(/\s+/)
     .filter(Boolean)
     .slice(0, 2)
     .map((part) => part[0]?.toUpperCase())
     .join("") || "ES";
+
+  const [prevPathname, setPrevPathname] = useState(pathname);
+  if (prevPathname !== pathname) {
+    setPrevPathname(pathname);
+    setMenuOpen(false);
+  }
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    function onPointerDown(event: PointerEvent) {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+      }
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setMenuOpen(false);
+    }
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   return (
     <div className="dashboard-shell">
@@ -76,23 +104,63 @@ export function DashboardShell({
           ))}
         </nav>
         <div className="sidebar-account">
-          <span className="avatar">{initials}</span>
+          <span className="avatar" aria-hidden="true">{initials}</span>
           <span className="account-copy">
-            <strong>{fullName || t("nav.profile")}</strong>
+            <strong>{fullName || "English Space"}</strong>
             <small>{role === "tutor" ? t("common.teacher") : t("common.student")}</small>
           </span>
-          <form action={signOutAction}>
-            <button className="icon-button" aria-label={t("nav.signOut")} title={t("nav.signOut")}>
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none">
-                <path d="M10 4H5.5A1.5 1.5 0 0 0 4 5.5v13A1.5 1.5 0 0 0 5.5 20H10" />
-                <path d="M14 8l4 4-4 4M18 12H9" />
-              </svg>
-            </button>
-          </form>
         </div>
       </aside>
       <main className="dashboard-content">
-        <div className="dashboard-toolbar"><ThemeSelector /><LanguageSelector /></div>
+        <div className="dashboard-toolbar">
+          <div className="account-menu-wrap" ref={menuRef}>
+            <button
+              type="button"
+              className="account-menu-button"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              aria-label={t("nav.myProfile")}
+              onClick={() => setMenuOpen((value) => !value)}
+            >
+              {avatarUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img className="avatar-photo" src={avatarUrl} alt="" />
+              ) : (
+                <span className="avatar" aria-hidden="true">{initials}</span>
+              )}
+              <span className="account-menu-caret" aria-hidden="true">▾</span>
+            </button>
+            {menuOpen && (
+              <div className="account-menu" role="menu">
+                <div className="account-menu-head">
+                  <strong>{fullName || t("nav.myProfile")}</strong>
+                  <small>{role === "tutor" ? t("common.teacher") : t("common.student")}</small>
+                </div>
+                {role === "tutor" && (
+                  <>
+                    <Link className="account-menu-item" href="/dashboard/profile" role="menuitem">
+                      {t("nav.myProfile")}
+                    </Link>
+                    <Link className="account-menu-item" href="/dashboard/settings" role="menuitem">
+                      {t("nav.accountSettings")}
+                    </Link>
+                  </>
+                )}
+                <div className="account-menu-row">
+                  <ThemeSelector />
+                </div>
+                <div className="account-menu-row">
+                  <LanguageSelector />
+                </div>
+                <form action={signOutAction}>
+                  <button className="account-menu-item account-menu-signout" type="submit" role="menuitem">
+                    {t("nav.signOut")}
+                  </button>
+                </form>
+              </div>
+            )}
+          </div>
+        </div>
         {children}
       </main>
     </div>

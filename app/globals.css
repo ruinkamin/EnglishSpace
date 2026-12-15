@@ -3118,3 +3118,58 @@ html[data-theme="dark"] .calendar-view-switch a.selected {
   gap: 0.75rem;
   flex-wrap: wrap;
 }
+
+.account-menu-wrap { position: relative; }
+.account-menu-button {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  display: inline-flex;
+  gap: 0.35rem;
+  padding: 0.25rem;
+}
+.account-menu-button .avatar,
+.account-menu-button .avatar-photo {
+  border-radius: 50%;
+  height: 40px;
+  width: 40px;
+}
+.account-menu-button .avatar-photo { object-fit: cover; }
+.account-menu-caret { color: var(--muted); font-size: 0.8rem; }
+.account-menu {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  box-shadow: var(--shadow-soft);
+  min-width: 250px;
+  padding: 0.6rem;
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  z-index: 60;
+}
+.account-menu-head { padding: 0.45rem 0.6rem 0.65rem; }
+.account-menu-head strong { display: block; }
+.account-menu-head small { color: var(--muted); }
+.account-menu-item {
+  border-radius: 9px;
+  color: var(--ink);
+  display: block;
+  padding: 0.55rem 0.6rem;
+  text-decoration: none;
+  width: 100%;
+}
+.account-menu-item:hover { background: var(--purple-soft); }
+.account-menu-signout {
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.account-menu-row { padding: 0.4rem 0.6rem; }
+.resend-confirmation { display: grid; gap: 0.6rem; margin-top: 0.9rem; }
+@media (max-width: 640px) {
+  .account-menu { min-width: min(78vw, 270px); }
+}

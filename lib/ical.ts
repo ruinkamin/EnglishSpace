@@ -95,7 +95,29 @@ async function fetchIcalText(rawUrl: string): Promise<string> {
   throw new Error("Слишком много перенаправлений календаря.");
 }
 
-function parseICalDateTime(value: string): Date | null {
+/** Wall-clock time in an IANA zone -> UTC epoch ms (via Intl offset probing). */
+function zonedWallTimeToUtcMs(
+  year: number, monthIdx: number, day: number,
+  hour: number, minute: number, second: number,
+  timeZone: string,
+): number {
+  const guess = Date.UTC(year, monthIdx, day, hour, minute, second);
+  try {
+    const dtf = new Intl.DateTimeFormat("en-US", {
+      timeZone, hourCycle: "h23",
+      year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", second: "2-digit",
+    });
+    const parts = Object.fromEntries(dtf.formatToParts(new Date(guess)).map((p) => [p.type, p.value]));
+    const asUtc = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day),
+      Number(parts.hour) % 24, Number(parts.minute), Number(parts.second));
+    return guess - (asUtc - guess);
+  } catch {
+    return guess;
+  }
+}
+
+function parseICalDateTime(value: string, timeZone?: string): Date | null {
   const v = value.trim();
   const dateOnly = /^(\d{4})(\d{2})(\d{2})$/.exec(v);
   if (dateOnly) {
@@ -103,11 +125,13 @@ function parseICalDateTime(value: string): Date | null {
   }
   const m = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})(Z)?$/.exec(v);
   if (!m) return null;
-  // Floating times (no TZID suffix) are treated as UTC in this read-only v1.
-  return new Date(Date.UTC(
-    Number(m[1]), Number(m[2]) - 1, Number(m[3]),
-    Number(m[4]), Number(m[5]), Number(m[6]),
-  ));
+  const [y, mo, d, h, mi, sec] = [Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6])];
+  // TZID-aware feeds (e.g. Google Calendar) carry local wall times: convert properly.
+  // UTC (Z) and floating times keep the previous UTC interpretation.
+  if (timeZone && !m[7]) {
+    return new Date(zonedWallTimeToUtcMs(y, mo, d, h, mi, sec, timeZone));
+  }
+  return new Date(Date.UTC(y, mo, d, h, mi, sec));
 }
 
 function parseDuration(value: string): number {
@@ -137,26 +161,39 @@ export function parseIcalBusyPeriods(feed: string): BusyPeriod[] {
     const eventText = block.split("END:VEVENT")[0];
     if (!eventText) continue;
     const props = new Map<string, string>();
+    const exdateMs = new Set<number>();
     for (const line of eventText.split(/\r?\n/)) {
       const sep = line.indexOf(":");
       const semi = line.indexOf(";");
       if (sep < 0) continue;
       const name = (semi >= 0 && semi < sep ? line.slice(0, semi) : line.slice(0, sep)).toUpperCase();
-      if (!props.has(name)) props.set(name, line.slice(sep + 1).trim());
+      const params = semi >= 0 && semi < sep ? line.slice(semi + 1, sep) : "";
+      const tzidMatch = /TZID=([^;:]+)/i.exec(params);
+      const value = line.slice(sep + 1).trim();
+      if (name === "EXDATE") {
+        for (const candidate of value.split(",")) {
+          const parsed = parseICalDateTime(candidate, tzidMatch?.[1]);
+          if (parsed) exdateMs.add(parsed.getTime());
+        }
+        continue;
+      }
+      if (!props.has(name)) props.set(name, value);
+      if (tzidMatch && !props.has(`${name}_TZID`)) props.set(`${name}_TZID`, tzidMatch[1]);
     }
     const startRaw = props.get("DTSTART");
     if (!startRaw) continue;
-    const firstStart = parseICalDateTime(startRaw);
+    const firstStart = parseICalDateTime(startRaw, props.get("DTSTART_TZID"));
     if (!firstStart) continue;
     const isDateOnly = /^\d{8}$/.test(startRaw.trim());
     let durationMs: number;
-    const end = props.get("DTEND") ? parseICalDateTime(props.get("DTEND")!) : null;
+    const end = props.get("DTEND") ? parseICalDateTime(props.get("DTEND")!, props.get("DTEND_TZID")) : null;
     if (end) durationMs = end.getTime() - firstStart.getTime();
     else if (props.get("DURATION")) durationMs = parseDuration(props.get("DURATION")!);
     else durationMs = isDateOnly ? 24 * 3600_000 : 3600_000;
     if (durationMs <= 0) durationMs = 3600_000;
 
     const push = (startMs: number) => {
+      if (exdateMs.has(startMs)) return;
       if (periods.length >= MAX_PERIODS) return;
       const endMs = startMs + durationMs;
       if (endMs < windowStart || startMs > windowEnd) return;

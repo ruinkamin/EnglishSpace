@@ -16,6 +16,9 @@ export default async function DashboardLayout({
     redirect("/login");
   }
 
+  const { data: profileRow } = await context.supabase
+    .from("profiles").select("photo_url").eq("id", context.user.id).maybeSingle();
+  const avatarUrl = typeof profileRow?.photo_url === "string" ? profileRow.photo_url : "";
   const fullName = typeof context.user.user_metadata.full_name === "string"
     ? context.user.user_metadata.full_name
     : context.user.email ?? "";
@@ -24,6 +27,7 @@ export default async function DashboardLayout({
     <DashboardShell
       role={context.role}
       fullName={fullName}
+      avatarUrl={avatarUrl}
     >
       {children}
     </DashboardShell>

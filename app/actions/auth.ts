@@ -194,3 +194,29 @@ export async function signOutAction() {
   }
   redirect("/login");
 }
+
+/** Resends the signup confirmation email with a production redirect. Never creates accounts. */
+export async function resendConfirmationAction(formData: FormData): Promise<ActionResult> {
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) {
+    return { ok: false, error: "Сначала настройте подключение к Supabase." };
+  }
+  try {
+    const email = required(formData.get("email"), "Электронная почта ").toLowerCase();
+    const { error } = await supabase.auth.resend({
+      type: "signup",
+      email,
+      options: { emailRedirectTo: await authCallbackUrl() },
+    });
+    if (error) {
+      // Supabase reports already-confirmed accounts distinctly; surface a friendly state.
+      if (/already.*confirm|confirmed/i.test(error.message)) {
+        return { ok: false, error: "Этот адрес электронной почты уже подтверждён. Попробуйте войти." };
+      }
+      return actionError(error);
+    }
+    return { ok: true, message: "Письмо с подтверждением отправлено. Проверьте входящие и папку «Спам»." };
+  } catch (error) {
+    return actionError(error);
+  }
+}
