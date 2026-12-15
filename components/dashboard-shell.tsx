@@ -104,14 +104,25 @@ export function DashboardShell({
           ))}
         </nav>
         <div className="sidebar-account">
-          <span className="avatar" aria-hidden="true">{initials}</span>
-          <span className="account-copy">
-            <strong>{fullName || "English Space"}</strong>
-            <small>{role === "tutor" ? t("common.teacher") : t("common.student")}</small>
-          </span>
+          {role === "tutor" ? (
+            <Link className="sidebar-account-main" href="/dashboard/profile">
+              <span className="avatar" aria-hidden="true">{initials}</span>
+              <span className="account-copy">
+                <strong>{fullName || "English Space"}</strong>
+                <small>{t("common.teacher")}</small>
+              </span>
+            </Link>
+          ) : (
+            <>
+              <span className="avatar" aria-hidden="true">{initials}</span>
+              <span className="account-copy">
+                <strong>{fullName || "English Space"}</strong>
+                <small>{t("common.student")}</small>
+              </span>
+            </>
+          )}
           {role === "tutor" && (
             <span className="sidebar-account-links">
-              <Link href="/dashboard/profile">{t("nav.myProfile")}</Link>
               <Link href="/dashboard/settings">{t("nav.accountSettings")}</Link>
             </span>
           )}

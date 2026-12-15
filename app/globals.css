@@ -3250,3 +3250,17 @@ html[data-theme="dark"] .calendar-view-switch a.selected {
 .announcements-home{margin-bottom:16px}
 .announcement-recipients{display:grid;gap:6px;border:1px solid #ddd;border-radius:12px;padding:12px}
 .checkbox-row{display:flex;gap:8px;align-items:center}
+
+.sidebar-account-main { display: inline-flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; }
+.timetable-wrap { overflow-x: auto; }
+.timetable { border-collapse: collapse; min-width: 640px; width: 100%; font-size: 12px; }
+.timetable th, .timetable td { border: 1px solid var(--border, #ddd); padding: 4px 6px; text-align: left; }
+.timetable td.tt-free { cursor: pointer; background: var(--tt-free, #eef7ee); }
+.timetable td.tt-free:hover { outline: 2px solid var(--accent, #6d5bd0); }
+.timetable td.tt-lesson { background: #d9e8ff; color: #123; }
+.timetable td.tt-booked { background: #c9dcff; color: #123; }
+.timetable td.tt-pending { background: #ffe9b8; color: #432; }
+.timetable td.tt-blocked, .timetable td.tt-unavail, .timetable td.tt-external { background: #e4e4e8; color: #666; }
+.timetable td.tt-past { background: transparent; color: #999; }
+.tt-legend { display: flex; flex-wrap: wrap; gap: 12px; margin: 8px 0; font-size: 12px; }
+.tt-legend .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 4px; vertical-align: middle; border: 1px solid #bbb; }

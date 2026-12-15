@@ -71,10 +71,12 @@ async function run(action: () => Promise<ActionResult>): Promise<ActionResult> {
   try {
     return await action();
   } catch (error) {
-    return {
-      ok: false,
-      error: error instanceof Error ? error.message : "Не удалось выполнить действие.",
-    };
+    const message = error instanceof Error
+      ? error.message
+      : (error && typeof error === "object" && "message" in error && typeof (error as { message?: unknown }).message === "string"
+        ? (error as { message: string }).message
+        : "Не удалось выполнить действие.");
+    return { ok: false, error: message };
   }
 }
 
@@ -363,7 +365,23 @@ export async function createBookingAction(data: FormData): Promise<ActionResult>
     if (!settings) {
       throw new Error("Настройки занятия не найдены.");
     }
-    const minutes = (student as { lesson_minutes?: number | null }).lesson_minutes ?? settings.lesson_minutes;
+    const durationRaw = optionalText(data, "duration_minutes", 10);
+    const chosenMinutes = durationRaw === "" ? null : Number(durationRaw);
+    if (chosenMinutes !== null && ![30, 60, 90, 120].includes(chosenMinutes)) {
+      throw new Error("Длительность занятия должна быть 30, 60, 90 или 120 минут.");
+    }
+    const minutes = chosenMinutes ?? (student as { lesson_minutes?: number | null }).lesson_minutes ?? settings.lesson_minutes ?? 60;
+    const overlapChecks = await Promise.all([
+      current.supabase.from("lessons").select("id").eq("workspace_id", current.workspaceId)
+        .eq("status", "confirmed").lt("starts_at", new Date(new Date(startsAt).getTime() + minutes * 60_000).toISOString()).gt("ends_at", startsAt).limit(1),
+      current.supabase.from("bookings").select("id").eq("workspace_id", current.workspaceId)
+        .in("status", ["pending", "confirmed"]).lt("starts_at", new Date(new Date(startsAt).getTime() + minutes * 60_000).toISOString()).gt("ends_at", startsAt).limit(1),
+      current.supabase.from("blocked_periods").select("id").eq("workspace_id", current.workspaceId)
+        .lt("starts_at", new Date(new Date(startsAt).getTime() + minutes * 60_000).toISOString()).gt("ends_at", startsAt).limit(1),
+    ]);
+    if (overlapChecks.some((check) => (check.data?.length ?? 0) > 0)) {
+      throw new Error("Это время уже занято. Выберите другой интервал.");
+    }
     const endsAt = new Date(new Date(startsAt).getTime() + minutes * 60_000).toISOString();
     const snapshot = await ensureGoogleTimeIsFree(current, startsAt, endsAt);
     if (await isExternallyBusy(current.workspaceId, startsAt, endsAt)) {
@@ -379,7 +397,7 @@ export async function createBookingAction(data: FormData): Promise<ActionResult>
       expected_updated_at: snapshot?.updatedAt ?? null,
     });
     if (error) {
-      throw error;
+      throw new Error(`Не удалось создать бронирование: ${error.message ?? "ошибка базы данных"}`);
     }
     revalidatePath("/dashboard/bookings");
     revalidatePath("/dashboard");
@@ -1187,14 +1205,28 @@ export async function updateStudentAction(data: FormData): Promise<ActionResult>
     };
     const rawPerWeek = optionalText(data, "lessons_per_week", 20);
     const lessonsPerWeek = rawPerWeek && ["1", "2", "3", "4"].includes(rawPerWeek) ? Number(rawPerWeek) : null;
+    const meetingUrl = optionalText(data, "meeting_url", 1000) || null;
+    let warning: string | undefined;
     let { error } = await current.supabase.from("students").update({
       ...baseUpdate,
       lesson_price: lessonPrice,
       lesson_minutes: lessonMinutes,
       lessons_per_week: lessonsPerWeek,
+      meeting_url: meetingUrl,
       needs_setup: false,
     }).eq("id", studentId).eq("workspace_id", current.workspaceId);
-    let warning: string | undefined;
+    if (error && /meeting_url/.test(error.message)) {
+      ({ error } = await current.supabase.from("students").update({
+        ...baseUpdate,
+        lesson_price: lessonPrice,
+        lesson_minutes: lessonMinutes,
+        lessons_per_week: lessonsPerWeek,
+        needs_setup: false,
+      }).eq("id", studentId).eq("workspace_id", current.workspaceId));
+      if (!error) {
+        warning = "Ссылка Google Meet требует миграцию 010 в Supabase.";
+      }
+    }
     if (error && /lessons_per_week/.test(error.message)) {
       ({ error } = await current.supabase.from("students").update({
         ...baseUpdate,
@@ -1586,7 +1618,11 @@ export async function deletePaymentAction(data: FormData): Promise<ActionResult>
   return run(async () => {
     const current = await context();
     requireTutor(current.role);
-    const paymentId = text(data, "payment_id", "Платёж", 80) || text(data, "id", "Платёж", 80);
+    const rawPaymentId = data.get("payment_id") ?? data.get("id");
+    const paymentId = typeof rawPaymentId === "string" ? rawPaymentId.trim() : "";
+    if (!paymentId || paymentId.length > 80) {
+      throw new Error("Не указан идентификатор платежа.");
+    }
     const { error, data: deletedRows } = await current.supabase.from("payments").delete()
       .eq("id", paymentId).eq("workspace_id", current.workspaceId).select("id");
     if (error) { throw error; }
@@ -1859,5 +1895,37 @@ export async function deleteAnnouncementAction(data: FormData): Promise<ActionRe
     if (!deleted || deleted.length === 0) { throw new Error("Объявление не найдено или нет прав на удаление."); }
     revalidatePath("/dashboard/announcements");
     return { ok: true, message: "Объявление удалено." };
+  });
+}
+
+export async function importLessonReportAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const studentId = text(data, "student_id", "Ученик", 80);
+    const lessonId = optionalText(data, "lesson_id", 80) || null;
+    const transcript = text(data, "transcript", "Транскрипт отчёта", 50000);
+    const summary = optionalText(data, "summary", 5000);
+    const speaking = optionalText(data, "speaking_stats", 5000);
+    let stats: unknown = null;
+    if (speaking) { try { stats = JSON.parse(speaking); } catch { stats = { raw: speaking }; } }
+    const { error } = await current.supabase.from("lesson_reports").insert({
+      workspace_id: current.workspaceId,
+      tutor_id: current.user.id,
+      student_id: studentId,
+      lesson_id: lessonId,
+      source: "readai_import",
+      transcript,
+      summary: summary || null,
+      speaking_stats: stats,
+    });
+    if (error) {
+      if (/lesson_reports/.test(error.message)) {
+        throw new Error("В базе данных нет таблицы lesson_reports: выполните миграцию supabase/migrations/202612090010_readai_meet.sql в Supabase.");
+      }
+      throw new Error(error.message);
+    }
+    revalidatePath(`/dashboard/students/${studentId}`);
+    return { ok: true, message: "Отчёт сохранён в истории ученика." };
   });
 }

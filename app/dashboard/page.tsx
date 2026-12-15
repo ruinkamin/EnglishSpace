@@ -34,6 +34,23 @@ export default async function DashboardPage() {
       (sum, payment) => payment.currency === currency ? sum + Number(payment.amount) : sum,
       0,
     );
+    const pastRes = await supabase.from("lessons").select("id, starts_at, ends_at, topic, status, students(id, full_name)")
+      .eq("workspace_id", workspaceId).eq("status", "confirmed").lt("starts_at", now).order("starts_at", { ascending: false }).limit(10);
+    const meetRes = await supabase.from("students").select("id, meeting_url").eq("workspace_id", workspaceId);
+    const meetMap = new Map<string, string>();
+    if (!meetRes.error) {
+      for (const row of meetRes.data ?? []) {
+        if (row.meeting_url) meetMap.set(String(row.id), String(row.meeting_url));
+      }
+    }
+    const pastLessons = (pastRes.error ? [] : pastRes.data ?? []).map((lesson) => {
+      const st = lesson.students as { id?: string; full_name?: string } | null;
+      return {
+        id: lesson.id, starts_at: lesson.starts_at, ends_at: lesson.ends_at,
+        topic: lesson.topic, status: lesson.status,
+        student_name: st?.full_name ?? "", student_id: st?.id ?? null,
+      };
+    });
     const upcomingLessons = [];
     for (const lesson of lessons.data ?? []) {
       const student = lesson.students as { id?: string; full_name?: string } | null;
@@ -73,6 +90,7 @@ export default async function DashboardPage() {
         student_name: student?.full_name ?? "",
         student_id: student?.id ?? null,
         google_event_id: lesson.google_event_id ?? null,
+        meeting_url: student?.id ? (meetMap.get(student.id) ?? null) : null,
         previous,
       });
     }
@@ -85,6 +103,7 @@ export default async function DashboardPage() {
         income={income}
         currency={currency}
         lessons={upcomingLessons}
+        pastLessons={pastLessons}
       />
     );
   }
@@ -113,6 +132,9 @@ export default async function DashboardPage() {
     console.error("Student dashboard data error:", studentDataError);
   }
 
+  const meetStudentRes = await supabase.from("students").select("meeting_url").eq("id", student.id).maybeSingle();
+  const studentMeetingUrl = !meetStudentRes.error && meetStudentRes.data?.meeting_url ? String(meetStudentRes.data.meeting_url) : null;
+
   const annRes = await supabase.from("announcements")
     .select("id, title, body, valid_from, valid_until, created_at")
     .eq("workspace_id", student.workspace_id)
@@ -131,6 +153,7 @@ export default async function DashboardPage() {
       homeworkCount={homework.count ?? 0}
       wordCount={words.count ?? 0}
       pendingPayments={payments.data?.length ?? 0}
+      meetingUrl={studentMeetingUrl}
       announcements={announcements}
       lessons={(lessons.data ?? []).map((lesson) => ({
         id: lesson.id,

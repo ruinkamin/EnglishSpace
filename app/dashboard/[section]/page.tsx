@@ -98,6 +98,7 @@ export default async function DashboardSectionPage({
   let publicCalendarId = "";
   let availability: DataRow[] = [];
   let blockedPeriods: DataRow[] = [];
+  let calendarBookings: DataRow[] = [];
   let attendanceRecords: DataRow[] = [];
   let aiReports: DataRow[] = [];
   let settings: DataRow | null = null;
@@ -172,9 +173,10 @@ export default async function DashboardSectionPage({
       .select("id, starts_at, ends_at, topic, status, meeting_url, students(id, full_name), attendance(status)")
       .eq("workspace_id", workspaceId)
       .eq("status", "confirmed")
-      .gte("starts_at", new Date().toISOString())
+      // eslint-disable-next-line react-hooks/purity -- server component, query window start
+      .gte("starts_at", new Date(Date.now() - 14 * 86_400_000).toISOString())
       .order("starts_at")
-      .limit(60);
+      .limit(200);
     raise(result.error);
     records = result.data ?? [];
 
@@ -196,6 +198,20 @@ export default async function DashboardSectionPage({
         .limit(30);
       raise(blockedResult.error);
       blockedPeriods = blockedResult.data ?? [];
+    }
+  }
+
+  if (section === "calendar") {
+    const bookingsResult = await supabase.from("bookings")
+      .select("id, starts_at, ends_at, status, student_id, students(full_name)")
+      .eq("workspace_id", workspaceId)
+      .in("status", ["pending", "confirmed"])
+      // eslint-disable-next-line react-hooks/purity -- server component, query window start
+      .gte("starts_at", new Date(Date.now() - 14 * 86_400_000).toISOString())
+      .order("starts_at")
+      .limit(200);
+    if (!bookingsResult.error) {
+      calendarBookings = bookingsResult.data ?? [];
     }
   }
 
@@ -591,6 +607,7 @@ export default async function DashboardSectionPage({
       settings={settings}
       availability={availability}
       blockedPeriods={blockedPeriods}
+      calendarBookings={calendarBookings}
       attendanceRecords={attendanceRecords}
       aiReports={aiReports}
       googleConnection={googleConnection}

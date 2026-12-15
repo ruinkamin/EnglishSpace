@@ -15,6 +15,7 @@ import {
   deletePaymentAction,
   setMainBookAction,
   unassignLibraryItemAction,
+  importLessonReportAction,
   updateStudentAction,
 } from "@/app/actions/data";
 import { getWorkspaceContext } from "@/lib/workspace";
@@ -53,7 +54,7 @@ export default async function StudentProfilePage({
 
   const baseColumns = "id, auth_user_id, student_code, full_name, email, english_level, learning_goals, ai_enabled, status, created_at";
   const fullResult = await supabase.from("students")
-    .select(`${baseColumns}, lesson_price, lesson_minutes, needs_setup, lessons_per_week, main_book_id`)
+    .select(`${baseColumns}, lesson_price, lesson_minutes, needs_setup, lessons_per_week, main_book_id, meeting_url`)
     .eq("workspace_id", workspaceId).eq("id", id).maybeSingle();
   let student: Record<string, unknown> | null = null;
   if (!fullResult.error) {
@@ -67,6 +68,10 @@ export default async function StudentProfilePage({
   if (!student) {
     notFound();
   }
+  const meetResult = await supabase.from("students").select("meeting_url").eq("workspace_id", workspaceId).eq("id", id).maybeSingle();
+  const meetingUrl = !meetResult.error && meetResult.data?.meeting_url ? String(meetResult.data.meeting_url) : text(student.meeting_url);
+  const reportsResult = await supabase.from("lesson_reports").select("id, summary, transcript, speaking_stats, created_at, lesson_id").eq("workspace_id", workspaceId).eq("student_id", id).order("created_at", { ascending: false }).limit(20);
+  const reports = reportsResult.error ? [] : reportsResult.data ?? [];
 
   const workspaceResult = await supabase.from("workspaces").select("*").eq("id", workspaceId).maybeSingle();
   const workspace = (workspaceResult.data ?? {}) as Record<string, unknown>;
@@ -84,7 +89,6 @@ export default async function StudentProfilePage({
   const payments = paymentsResult.error ? [] : paymentsResult.data ?? [];
   const paidTotal = payments.filter((p) => p.status === "confirmed").reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
   const paidLessons = price > 0 ? Math.floor(paidTotal / price) : null;
-  const moneyRemainder = price > 0 && paidLessons !== null ? Math.round((paidTotal - paidLessons * price) * 100) / 100 : paidTotal;
 
   const lessonsResult = await supabase.from("lessons")
     .select("id, starts_at, ends_at, topic, status, meeting_url")
@@ -173,8 +177,6 @@ export default async function StudentProfilePage({
             <div><dt>{t("payments.paidLessons")}</dt><dd>{paidLessons ?? "—"}</dd></div>
             <div><dt>{t("payments.usedLessons")}</dt><dd>{attendedCount}</dd></div>
             <div><dt>{t("payments.remainingLessons")}</dt><dd>{remaining ?? "—"}</dd></div>
-            <div><dt>{t("payments.totalPaid")}</dt><dd>{paidTotal} {currency}</dd></div>
-            <div><dt>{t("payments.moneyRemainder")}</dt><dd>{moneyRemainder} {currency}</dd></div>
           </dl>
           <h2>{t("student.editProfile")}</h2>
           <DataForm
@@ -191,6 +193,7 @@ export default async function StudentProfilePage({
               lesson_price: typeof student.lesson_price === "number" ? String(student.lesson_price) : "",
               lesson_minutes: typeof student.lesson_minutes === "number" ? String(student.lesson_minutes) : "",
               lessons_per_week: lessonsPerWeek ? String(lessonsPerWeek) : "",
+              meeting_url: meetingUrl,
             }}
             fields={[
               { name: "full_name", label: "field.fullName", required: true },
@@ -199,6 +202,7 @@ export default async function StudentProfilePage({
               { name: "lesson_price", label: "field.lessonPrice", type: "number", min: 0, step: 0.01 },
               { name: "lesson_minutes", label: "field.lessonMinutes", type: "number", min: 15, max: 240 },
               { name: "lessons_per_week", label: "student.lessonsPerWeek", type: "select", options: perWeekOptions },
+              { name: "meeting_url", label: "field.meetingUrl" },
               { name: "learning_goals", label: "field.goals", type: "textarea" },
               { name: "private_notes", label: "student.privateNotes", type: "textarea" },
             ]}
@@ -206,9 +210,45 @@ export default async function StudentProfilePage({
         </section>
       )}
 
+      {meetingUrl && (
+        <section className="panel">
+          <h2>{t("field.meetingUrl")}</h2>
+          <p><a href={meetingUrl} target="_blank" rel="noreferrer">{meetingUrl}</a></p>
+          <a className="primary-button compact-button" href={meetingUrl} target="_blank" rel="noreferrer">{t("dashboard.joinMeet")}</a>
+        </section>
+      )}
+
       {tab === "lessons" && (
         <section className="panel">
           <h2>{t("student.tabLessons")}</h2>
+          <h3>{t("readai.title")}</h3>
+          <p className="module-help">{t("readai.help")}</p>
+          <DataForm
+            action={importLessonReportAction}
+            students={[]}
+            hiddenFields={{ student_id: id }}
+            buttonLabel="readai.title"
+            fields={[
+              { name: "lesson_id", label: "field.lesson", type: "select", options: lessons.map((l) => ({ value: String(l.id), label: `${text(l.starts_at)} ${text(l.topic)}` })) },
+              { name: "summary", label: "readai.summary", type: "textarea" },
+              { name: "transcript", label: "readai.transcript", type: "textarea", required: true },
+            ]}
+          />
+          {reports.length > 0 && (
+            <>
+              <h3>{t("readai.savedReports")}</h3>
+              <div className="record-list">
+                {reports.map((report) => (
+                  <article className="record-row" key={String(report.id)}>
+                    <div className="record-main">
+                      <strong>{text(report.summary) || text(report.created_at)}</strong>
+                      <span>{text(report.transcript).slice(0, 300)}</span>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </>
+          )}
           {lessons.length ? (
             <div className="record-list">
               {lessons.map((lesson) => (
@@ -240,8 +280,6 @@ export default async function StudentProfilePage({
             <div><dt>{t("payments.paidLessons")}</dt><dd>{paidLessons ?? "—"}</dd></div>
             <div><dt>{t("payments.usedLessons")}</dt><dd>{attendedCount}</dd></div>
             <div><dt>{t("payments.remainingLessons")}</dt><dd>{remaining ?? "—"}</dd></div>
-            <div><dt>{t("payments.totalPaid")}</dt><dd>{paidTotal} {currency}</dd></div>
-            <div><dt>{t("payments.moneyRemainder")}</dt><dd>{moneyRemainder} {currency}</dd></div>
           </dl>
           {payments.length ? (
             <div className="record-list">

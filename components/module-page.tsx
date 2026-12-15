@@ -455,6 +455,7 @@ export function ModulePage({
   settings,
   availability,
   blockedPeriods = [],
+  calendarBookings = [],
   attendanceRecords = [],
   aiReports = [],
   googleConnection = null,
@@ -478,6 +479,7 @@ export function ModulePage({
   settings?: Row | null;
   availability?: Row[];
   blockedPeriods?: Row[];
+  calendarBookings?: Row[];
   attendanceRecords?: Row[];
   aiReports?: Row[];
   googleConnection?: GoogleCalendarConnection | null;
@@ -498,7 +500,7 @@ export function ModulePage({
     <div className="module-page">
       <SectionHeader section={section} />
       {section === "students" && role === "tutor" && <StudentsModule records={records} />}
-      {section === "calendar" && <CalendarModule role={role} records={records} students={students} availability={availability ?? []} blockedPeriods={blockedPeriods} icalBusyPeriods={icalBusyPeriods} googleEmbedUrl={publicCalendarId ? `https://calendar.google.com/calendar/embed?src=${encodeURIComponent(publicCalendarId)}` : ""} />}
+      {section === "calendar" && <CalendarModule role={role} records={records} students={students} availability={availability ?? []} blockedPeriods={blockedPeriods} calendarBookings={calendarBookings} icalBusyPeriods={icalBusyPeriods} googleEmbedUrl={publicCalendarId ? `https://calendar.google.com/calendar/embed?src=${encodeURIComponent(publicCalendarId)}` : ""} />}
       {section === "lessons" && <LessonsModule role={role} records={records} attendanceRecords={attendanceRecords} aiReports={aiReports} studentLessonsPerWeek={studentLessonsPerWeek} />}
       {section === "bookings" && <BookingsModule role={role} records={records} />}
       {section === "homework" && <HomeworkModule role={role} records={records} students={students} books={books} />}
@@ -649,12 +651,160 @@ function valueRecord(data: FormData, key: string) {
   return typeof item === "string" ? item : "";
 }
 
+
+function kyivOffsetMs(instant: Date): number {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "Europe/Kyiv", hour12: false, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(instant);
+  const m: Record<string, number> = {};
+  for (const part of parts) { if (part.type !== "literal") m[part.type] = Number(part.value); }
+  const wallAsUtc = Date.UTC(m.year, m.month - 1, m.day, m.hour % 24, m.minute, m.second);
+  return wallAsUtc - Math.floor(instant.getTime() / 1000) * 1000;
+}
+function kyivSlotUtc(y: number, mo: number, d: number, h: number, mi: number): Date {
+  const guess = new Date(Date.UTC(y, mo - 1, d, h, mi));
+  return new Date(guess.getTime() - kyivOffsetMs(guess));
+}
+function kyivToday(): { y: number; mo: number; d: number } {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Kyiv", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+  const m: Record<string, number> = {};
+  for (const part of parts) { if (part.type !== "literal") m[part.type] = Number(part.value); }
+  return { y: m.year, mo: m.month, d: m.day };
+}
+function pad2(n: number): string { return String(n).padStart(2, "0"); }
+function rowStudentName(row: Row): string {
+  const st = row.students as { full_name?: string } | null | undefined;
+  return st?.full_name ?? "";
+}
+function overlaps(a: Date, b: Date, rec: Row): boolean {
+  const rs = new Date(String(rec.starts_at)).getTime();
+  const re = rec.ends_at ? new Date(String(rec.ends_at)).getTime() : rs + 3_600_000;
+  return a.getTime() < re && b.getTime() > rs;
+}
+
+function TimetableGrid({ role, records, bookings, availability, blockedPeriods, icalBusyPeriods, onTutorPick }: {
+  role: WorkspaceRole;
+  records: Row[];
+  bookings: Row[];
+  availability: Row[];
+  blockedPeriods: Row[];
+  icalBusyPeriods: { start: string; end: string }[];
+  onTutorPick: (startLocal: string, endLocal: string) => void;
+}) {
+  const { t, date } = useLocalizedText();
+  const [mode, setMode] = useState<"week" | "day">("week");
+  const [weekOffset, setWeekOffset] = useState(0);
+  const [dayOffset, setDayOffset] = useState(0);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [now] = useState(() => Date.now());
+  const todayK = kyivToday();
+  const shift = mode === "week" ? weekOffset * 7 : dayOffset;
+  const base = new Date(Date.UTC(todayK.y, todayK.mo - 1, todayK.d + shift));
+  const monday = new Date(base.getTime() - ((base.getUTCDay() + 6) % 7) * 86_400_000);
+  const firstDay = mode === "week" ? monday : base;
+  const dayCount = mode === "week" ? 7 : 1;
+  const days = Array.from({ length: dayCount }, (_, i) => {
+    const d = new Date(firstDay.getTime() + i * 86_400_000);
+    return { y: d.getUTCFullYear(), mo: d.getUTCMonth() + 1, d: d.getUTCDate(), jsDay: d.getUTCDay(), utc: d.getTime() };
+  });
+  const slotStarts: number[] = [];
+  for (let m = 7 * 60; m <= 20 * 60 + 30; m += 30) slotStarts.push(m);
+
+  function slotInfo(day: (typeof days)[number], startMin: number): { cls: string; label: string; free: boolean; utc: Date } {
+    const h = Math.floor(startMin / 60); const mi = startMin % 60;
+    const utc = kyivSlotUtc(day.y, day.mo, day.d, h, mi);
+    const endUtc = new Date(utc.getTime() + 30 * 60_000);
+    const lesson = records.find((r) => overlaps(utc, endUtc, r));
+    if (lesson) {
+      return { cls: "tt-lesson", label: overlaps(utc, endUtc, lesson) && new Date(String(lesson.starts_at)).getTime() === utc.getTime() ? rowStudentName(lesson) : "", free: false, utc };
+    }
+    const booking = bookings.find((r) => overlaps(utc, endUtc, r));
+    if (booking) {
+      const atStart = new Date(String(booking.starts_at)).getTime() === utc.getTime();
+      return { cls: booking.status === "pending" ? "tt-pending" : "tt-booked", label: atStart ? rowStudentName(booking) : "", free: false, utc };
+    }
+    if (blockedPeriods.some((r) => overlaps(utc, endUtc, r))) return { cls: "tt-blocked", label: "", free: false, utc };
+    if (icalBusyPeriods.some((p) => utc.getTime() < new Date(p.end).getTime() && endUtc.getTime() > new Date(p.start).getTime())) return { cls: "tt-external", label: "", free: false, utc };
+    if (utc.getTime() < now) return { cls: "tt-past", label: "", free: false, utc };
+    const dayRows = availability.filter((r) => String(r.weekday) === String(day.jsDay));
+    if (availability.length > 0) {
+      const toMin = (v: unknown) => { const [hh, mm] = String(v ?? "").split(":").map(Number); return (hh || 0) * 60 + (mm || 0); };
+      const inWindow = dayRows.some((r) => {
+        const from = toMin(r.starts_at); const to = toMin(r.ends_at);
+        const lessonLen = Number(r.lesson_minutes ?? 60); const breakLen = Number(r.break_minutes ?? 0);
+        return startMin >= from && startMin < to && !(startMin >= from + lessonLen && startMin < from + lessonLen + breakLen);
+      });
+      if (!inWindow) return { cls: "tt-unavail", label: "", free: false, utc };
+    }
+    return { cls: "tt-free", label: "", free: true, utc };
+  }
+
+  const move = (dir: number) => { if (mode === "week") setWeekOffset((v) => v + dir); else setDayOffset((v) => v + dir); };
+
+  return (
+    <section className="panel timetable-wrap">
+      <div className="panel-heading">
+        <div><h2>{t("calendar.timetable")}</h2><p>{t("calendar.pickSlot")}</p></div>
+        <div className="lesson-actions">
+          <button type="button" className={mode === "day" ? "primary-button compact-button" : "secondary-button compact-button"} onClick={() => setMode("day")}>{t("calendar.day")}</button>
+          <button type="button" className={mode === "week" ? "primary-button compact-button" : "secondary-button compact-button"} onClick={() => setMode("week")}>{t("calendar.week")}</button>
+          <button type="button" className="secondary-button compact-button" onClick={() => move(-1)}>‹</button>
+          <button type="button" className="secondary-button compact-button" onClick={() => { setWeekOffset(0); setDayOffset(0); }}>{t("calendar.today")}</button>
+          <button type="button" className="secondary-button compact-button" onClick={() => move(1)}>›</button>
+        </div>
+      </div>
+      <div className="tt-legend">
+        <span><span className="sw" style={{ background: "#eef7ee" }} />{t("calendar.free")}</span>
+        <span><span className="sw" style={{ background: "#d9e8ff" }} />{t("calendar.confirmedLesson")}</span>
+        <span><span className="sw" style={{ background: "#c9dcff" }} />{t("calendar.booked")}</span>
+        <span><span className="sw" style={{ background: "#ffe9b8" }} />{t("calendar.pendingReq")}</span>
+        <span><span className="sw" style={{ background: "#e4e4e8" }} />{t("calendar.unavailableSlot")}</span>
+      </div>
+      <table className="timetable">
+        <thead><tr><th></th>{days.map((day) => <th key={day.utc}>{date(new Date(day.utc).toISOString())}</th>)}</tr></thead>
+        <tbody>
+          {slotStarts.map((startMin) => (
+            <tr key={startMin}>
+              <td>{pad2(Math.floor(startMin / 60))}:{pad2(startMin % 60)}</td>
+              {days.map((day) => {
+                const info = slotInfo(day, startMin);
+                const local = `${day.y}-${pad2(day.mo)}-${pad2(day.d)}T${pad2(Math.floor(startMin / 60))}:${pad2(startMin % 60)}`;
+                const onClick = info.free
+                  ? role === "tutor"
+                    ? () => onTutorPick(local, "")
+                    : () => setSelected(info.utc.toISOString())
+                  : undefined;
+                return (
+                  <td key={day.utc} className={info.cls} onClick={onClick} style={info.free ? { cursor: "pointer" } : undefined}>
+                    {info.label}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {role === "student" && selected && (
+        <DataForm
+          action={createBookingAction}
+          students={[]}
+          hiddenFields={{ starts_at: selected }}
+          fields={[
+            { name: "duration_minutes", label: "calendar.duration", type: "select", required: true, options: [{ value: "30", label: "30" }, { value: "60", label: "60" }, { value: "90", label: "90" }, { value: "120", label: "120" }] },
+            { name: "message", label: "calendar.bookingMessage", type: "textarea" },
+          ]}
+          buttonLabel="calendar.requestLesson"
+        />
+      )}
+    </section>
+  );
+}
+
 function CalendarModule({
   role,
   records,
   students,
   availability,
   blockedPeriods,
+  calendarBookings = [],
   icalBusyPeriods = [],
   googleEmbedUrl = "",
 }: {
@@ -663,12 +813,15 @@ function CalendarModule({
   students: StudentOption[];
   availability: Row[];
   blockedPeriods: Row[];
+  calendarBookings?: Row[];
   icalBusyPeriods?: { start: string; end: string }[];
   googleEmbedUrl?: string;
 }) {
   const { t, date } = useLocalizedText();
+  const [tutorSlot, setTutorSlot] = useState<{ startLocal: string } | null>(null);
   return (
     <>
+      <TimetableGrid role={role} records={records} bookings={calendarBookings} availability={availability} blockedPeriods={blockedPeriods} icalBusyPeriods={icalBusyPeriods} onTutorPick={(startLocal) => setTutorSlot({ startLocal })} />
       {role === "tutor" && (
         <section className="panel calendar-module-panel">
           <div className="panel-heading">
@@ -722,7 +875,7 @@ function CalendarModule({
         <section className="panel module-aside">
           <h2>{t(role === "tutor" ? "calendar.addLesson" : "calendar.requestLesson")}</h2>
           {role === "tutor" ? (
-            <DataForm action={createLessonAction} students={students} buttonLabel="calendar.saveLesson" fields={[
+            <DataForm action={createLessonAction} key={tutorSlot?.startLocal ?? "none"} initialValues={tutorSlot ? { starts_at: tutorSlot.startLocal } : {}} students={students} buttonLabel="calendar.saveLesson" fields={[
               { name: "student_id", label: "field.student", required: true },
               { name: "starts_at", label: "field.start", type: "datetime-local", required: true },
               { name: "ends_at", label: "field.end", type: "datetime-local", required: true },
@@ -1367,6 +1520,22 @@ function PaymentsModule({
   paymentDetails?: Row[];
 }) {
   const { locale, t, date } = useLocalizedText();
+  const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const monthlyMap = new Map<string, { id: string; name: string; currency: string; total: number }>();
+  for (const record of records) {
+    if (String(record.status ?? "") !== "confirmed") continue;
+    const created = String(record.created_at ?? "");
+    if (!created.startsWith(month)) continue;
+    const st = record.students as { id?: string; full_name?: string } | null | undefined;
+    const sid = st?.id ?? String(record.student_id ?? "");
+    const cur = String(record.currency ?? "");
+    const key = `${sid}|${cur}`;
+    const prev = monthlyMap.get(key) ?? { id: sid, name: st?.full_name ?? "", currency: cur, total: 0 };
+    prev.total += Number(record.amount ?? 0);
+    monthlyMap.set(key, prev);
+  }
+  const monthlyGroups = [...monthlyMap.values()].sort((a, b) => b.total - a.total);
+  const monthlyTotals = [...new Set(monthlyGroups.map((g) => g.currency))].map((cur) => formatCurrency(locale, monthlyGroups.filter((g) => g.currency === cur).reduce((sum, g) => sum + g.total, 0), cur)).join(" · ");
   return (
     <div className="module-layout">
       <section className="panel module-main">
@@ -1376,14 +1545,39 @@ function PaymentsModule({
             <strong>{t("payments.balanceTitle")}</strong>
             {balances.map((balance) => (
               <span key={balance.student_id}>
-                {role === "tutor" ? <Link href={`/dashboard/students/${balance.student_id}`}>{balance.full_name || t("common.student")}</Link> : (balance.full_name || t("common.student"))} · {t("payments.pricePerLesson")}: {balance.lesson_price != null ? formatCurrency(locale, balance.lesson_price, balance.currency) : "—"} · {t("payments.paidLessons")}: {balance.paid_lessons ?? "—"} · {t("payments.usedLessons")}: {balance.used_lessons} · {t("payments.remainingLessons")}: <b>{balance.remaining ?? "—"}</b> · {t("payments.totalPaid")}: {formatCurrency(locale, balance.paid_total ?? 0, balance.currency)}{(balance.money_remainder ?? 0) > 0 ? ` · ${t("payments.moneyRemainder")}: ${formatCurrency(locale, balance.money_remainder ?? 0, balance.currency)}` : ""}
+                {role === "tutor" ? <Link href={`/dashboard/students/${balance.student_id}`}>{balance.full_name || t("common.student")}</Link> : (balance.full_name || t("common.student"))} · {t("payments.pricePerLesson")}: {balance.lesson_price != null ? formatCurrency(locale, balance.lesson_price, balance.currency) : "—"} · {t("payments.paidLessons")}: {balance.paid_lessons ?? "—"} · {t("payments.usedLessons")}: {balance.used_lessons} · {t("payments.remainingLessons")}: <b>{balance.remaining ?? "—"}</b>
                 {role === "tutor" && <ActionButton label="payments.remind" action={sendPaymentReminderAction} data={{ student_id: balance.student_id }} secondary />}
               </span>
             ))}
             {balances.some((balance) => balance.paid_lessons === null) && <small>{t("payments.noPrice")}</small>}
           </div>
         )}
-        {records.length ? <div className="record-list">
+        {role === "tutor" && (
+        <section className="panel">
+          <div className="panel-heading">
+            <div><h2>{t("payments.monthlyIncome")}</h2></div>
+            <input type="month" aria-label={t("payments.monthlyIncome")} value={month} onChange={(event) => setMonth(event.target.value)} />
+          </div>
+          {monthlyGroups.length ? (
+            <>
+              <div className="record-list">
+                {monthlyGroups.map((group) => (
+                  <article className="rich-card" key={`${group.id}|${group.currency}`}>
+                    <div className="rich-card-main">
+                      <strong>{group.id ? <Link href={`/dashboard/students/${group.id}`}>{group.name}</Link> : group.name}</strong>
+                    </div>
+                    <span className="pill">{formatCurrency(locale, group.total, group.currency)}</span>
+                  </article>
+                ))}
+              </div>
+              <p><strong>{t("payments.monthlyTotal")}:</strong> {monthlyTotals}</p>
+            </>
+          ) : (
+            <div className="empty-state"><strong>{t("payments.noRecords")}</strong></div>
+          )}
+        </section>
+      )}
+      {records.length ? <div className="record-list">
           {records.map((payment) => {
             const student = payment.students as { full_name?: string } | null;
             return (

@@ -22,7 +22,18 @@ type TutorLesson = {
   student_name: string;
   student_id: string | null;
   google_event_id: string | null;
+  meeting_url?: string | null;
   previous: PreviousLesson;
+};
+
+type PastLesson = {
+  id: string;
+  starts_at: string;
+  ends_at: string | null;
+  topic: string | null;
+  status: string | null;
+  student_name: string;
+  student_id: string | null;
 };
 
 function googleEventUrl(eventId: string) {
@@ -73,6 +84,7 @@ export function TutorOverview({
   income,
   currency,
   lessons,
+  pastLessons = [],
 }: {
   activeStudents: number;
   bookingRequests: number;
@@ -80,6 +92,7 @@ export function TutorOverview({
   income: number;
   currency: string;
   lessons: TutorLesson[];
+  pastLessons?: PastLesson[];
 }) {
   const { locale, t } = useI18n();
   const [previousFor, setPreviousFor] = useState<TutorLesson | null>(null);
@@ -128,6 +141,11 @@ export function TutorOverview({
                   <button type="button" className="secondary-button compact-button" onClick={() => setPreviousFor(lesson)}>
                     {t("dashboard.previousLesson")}
                   </button>
+                  {lesson.meeting_url && (
+                    <a className="primary-button compact-button" href={lesson.meeting_url} target="_blank" rel="noreferrer">
+                      {t("dashboard.joinMeet")}
+                    </a>
+                  )}
                   {lesson.google_event_id && (
                     <a className="secondary-button compact-button" href={googleEventUrl(lesson.google_event_id)} target="_blank" rel="noreferrer">
                       Google Calendar
@@ -143,6 +161,37 @@ export function TutorOverview({
             <strong>{t("dashboard.noUpcoming")}</strong>
             <p>{t("dashboard.noUpcomingHint")}</p>
           </div>
+        )}
+      </section>
+      <section className="panel upcoming-panel">
+        <div className="panel-heading">
+          <div><h2>{t("dashboard.pastLessons")}</h2></div>
+        </div>
+        {pastLessons.length ? (
+          <div className="lesson-list">
+            {pastLessons.map((lesson) => (
+              <article className="lesson-row" key={lesson.id}>
+                <span className="lesson-date">{formatDate(locale, lesson.starts_at)}</span>
+                <span className="lesson-indicator" />
+                <span className="lesson-row-main">
+                  <strong>{lesson.topic || t("common.englishLesson")}</strong>
+                  <small>
+                    {lesson.student_id ? (
+                      <Link href={`/dashboard/students/${lesson.student_id}`}>{lesson.student_name}</Link>
+                    ) : (
+                      lesson.student_name
+                    )}
+                    {lesson.status ? ` · ${lesson.status}` : ""}
+                  </small>
+                </span>
+                <span className="lesson-actions">
+                  <Link className="secondary-button compact-button" href="/dashboard/lessons">{t("dashboard.lessonDetails")}</Link>
+                </span>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="empty-state"><strong>{t("dashboard.noPast")}</strong></div>
         )}
       </section>
       {previousFor && (
@@ -203,6 +252,7 @@ export function StudentOverview({
   pendingPayments,
   lessons,
   announcements,
+  meetingUrl,
 }: {
   name: string;
   englishLevel: string;
@@ -213,6 +263,7 @@ export function StudentOverview({
   pendingPayments: number;
   lessons: StudentLesson[];
   announcements?: { id: string; title: string; body: string; valid_from: string | null; valid_until: string | null }[];
+  meetingUrl?: string | null;
 }) {
   const { locale, t } = useI18n();
 
@@ -258,7 +309,14 @@ export function StudentOverview({
                 <span className="lesson-date">{formatDate(locale, lesson.starts_at)}</span>
                 <span className="lesson-indicator" />
                 <span className="lesson-row-main"><strong>{lesson.topic || t("common.englishLesson")}</strong></span>
-                <span className="pill pill-confirmed">{t("dashboard.confirmed")}</span>
+                <span className="lesson-actions">
+                  {meetingUrl && (
+                    <a className="primary-button compact-button" href={meetingUrl} target="_blank" rel="noreferrer">
+                      {t("dashboard.joinMeet")}
+                    </a>
+                  )}
+                  <span className="pill pill-confirmed">{t("dashboard.confirmed")}</span>
+                </span>
               </article>
             ))}
           </div>
