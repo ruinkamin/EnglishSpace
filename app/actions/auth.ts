@@ -1,6 +1,7 @@
 "use server";
 
 import { createSupabaseServerClient } from "@/lib/supabase/server";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 
 export type ActionResult =
@@ -21,11 +22,25 @@ function actionError(error: unknown): ActionResult {
   };
 }
 
-function authCallbackUrl(next?: string) {
-  const url = new URL(
-    "/auth/callback",
-    process.env.NEXT_PUBLIC_SITE_URL ?? "http://localhost:3000",
-  );
+async function requestOrigin(): Promise<string | null> {
+  const requestHeaders = await headers();
+  const host = requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host");
+  if (!host || !/^[a-zA-Z0-9.-]+(:\d+)?$/.test(host)) {
+    return null;
+  }
+  const isLocal = host.startsWith("localhost") || host.startsWith("127.");
+  const proto = requestHeaders.get("x-forwarded-proto") ?? (isLocal ? "http" : "https");
+  return `${proto}://${host}`;
+}
+
+async function authCallbackUrl(next?: string) {
+  // Prefer the origin the user actually registered on, so production emails
+  // never fall back to localhost when NEXT_PUBLIC_SITE_URL is unset there.
+  const origin =
+    (await requestOrigin()) ??
+    process.env.NEXT_PUBLIC_SITE_URL ??
+    "http://localhost:3000";
+  const url = new URL("/auth/callback", origin);
   if (next) {
     url.searchParams.set("next", next);
   }
@@ -69,7 +84,7 @@ export async function signUpTutorAction(formData: FormData): Promise<ActionResul
       email,
       password,
       options: {
-        emailRedirectTo: authCallbackUrl(),
+        emailRedirectTo: await authCallbackUrl(),
         data: { full_name: fullName, workspace_name: "English Space", role: "tutor" },
       },
     });
@@ -108,7 +123,7 @@ export async function signUpStudentAction(formData: FormData): Promise<ActionRes
       email,
       password,
       options: {
-        emailRedirectTo: authCallbackUrl(),
+        emailRedirectTo: await authCallbackUrl(),
         data: { full_name: fullName, role: "student", invite_code: inviteCode },
       },
     });
@@ -137,7 +152,7 @@ export async function passwordResetAction(formData: FormData): Promise<ActionRes
   try {
     const email = required(formData.get("email"), "Электронная почта");
     const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: authCallbackUrl("/reset-password"),
+      redirectTo: await authCallbackUrl("/reset-password"),
     });
     if (error) {
       return actionError(error);
