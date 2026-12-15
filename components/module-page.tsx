@@ -43,6 +43,8 @@ import {
   connectIcalAction,
   disconnectIcalAction,
   refreshIcalAction,
+  savePublicCalendarAction,
+  disconnectPublicCalendarAction,
   setStudentAiEnabledAction,
   sendMessageAction,
   submitHomeworkAction,
@@ -436,6 +438,7 @@ export function ModulePage({
   inviteCode = "",
   icalStatus = null,
   icalBusyPeriods = [],
+  publicCalendarId = "",
 }: {
   section: ModuleKey;
   role: WorkspaceRole;
@@ -454,12 +457,13 @@ export function ModulePage({
   inviteCode?: string;
   icalStatus?: Row | null;
   icalBusyPeriods?: { start: string; end: string }[];
+  publicCalendarId?: string;
 }) {
   return (
     <div className="module-page">
       <SectionHeader section={section} />
       {section === "students" && role === "tutor" && <StudentsModule records={records} />}
-      {section === "calendar" && <CalendarModule role={role} records={records} students={students} availability={availability ?? []} blockedPeriods={blockedPeriods} icalBusyPeriods={icalBusyPeriods} />}
+      {section === "calendar" && <CalendarModule role={role} records={records} students={students} availability={availability ?? []} blockedPeriods={blockedPeriods} icalBusyPeriods={icalBusyPeriods} googleEmbedUrl={publicCalendarId ? `https://calendar.google.com/calendar/embed?src=${encodeURIComponent(publicCalendarId)}` : ""} />}
       {section === "lessons" && <LessonsModule role={role} records={records} attendanceRecords={attendanceRecords} aiReports={aiReports} />}
       {section === "bookings" && <BookingsModule role={role} records={records} />}
       {section === "homework" && <HomeworkModule role={role} records={records} students={students} />}
@@ -477,6 +481,7 @@ export function ModulePage({
           googleStatus={googleStatus}
           paymentTemplate={paymentTemplate}
           icalStatus={icalStatus}
+          publicCalendarId={publicCalendarId}
         />
       )}
       {section === "profile" && role === "tutor" && (
@@ -612,6 +617,7 @@ function CalendarModule({
   availability,
   blockedPeriods,
   icalBusyPeriods = [],
+  googleEmbedUrl = "",
 }: {
   role: WorkspaceRole;
   records: Row[];
@@ -619,6 +625,7 @@ function CalendarModule({
   availability: Row[];
   blockedPeriods: Row[];
   icalBusyPeriods?: { start: string; end: string }[];
+  googleEmbedUrl?: string;
 }) {
   const { t, date } = useLocalizedText();
   return (
@@ -634,6 +641,18 @@ function CalendarModule({
               {t("nav.settings")}
             </Link>
           </div>
+        </section>
+      )}
+      {googleEmbedUrl && (
+        <section className="panel">
+          <h2>{t("gcal.embedTitle")}</h2>
+          <p className="module-help">{t("gcal.embedHelp")}</p>
+          <iframe
+            className="google-calendar-frame"
+            src={googleEmbedUrl}
+            title={t("gcal.embedTitle")}
+            loading="lazy"
+          />
         </section>
       )}
       {role === "tutor" && icalBusyPeriods.length > 0 && (
@@ -1315,6 +1334,7 @@ function SettingsModule({
   googleStatus,
   paymentTemplate = "",
   icalStatus = null,
+  publicCalendarId = "",
 }: {
   settings: Row | null;
   availability: Row[];
@@ -1322,6 +1342,7 @@ function SettingsModule({
   googleStatus?: string;
   paymentTemplate?: string;
   icalStatus?: Row | null;
+  publicCalendarId?: string;
 }) {
   const { locale, t, date } = useLocalizedText();
   return (
@@ -1373,6 +1394,15 @@ function SettingsModule({
         <DataForm action={savePaymentReminderTemplateAction} students={[]} buttonLabel="common.save" initialValues={{ body: paymentTemplate }} fields={[
           { name: "body", label: "settings.paymentReminder", type: "textarea", required: true },
         ]} />
+      </section>
+      <section className="panel">
+        <h2>{t("gcal.publicTitle")}</h2>
+        <p>{t("gcal.publicHelp")}</p>
+        <p><strong>{publicCalendarId ? t("gcal.connected") : t("gcal.notConnected")}</strong></p>
+        <DataForm action={savePublicCalendarAction} students={[]} buttonLabel="common.save" initialValues={{ public_calendar_url: publicCalendarId }} fields={[
+          { name: "public_calendar_url", label: "gcal.publicUrl", required: true, placeholder: "https://calendar.google.com/calendar/u/0?cid=..." },
+        ]} />
+        {publicCalendarId && <DataForm action={disconnectPublicCalendarAction} students={[]} buttonLabel="gcal.disconnect" fields={[]} />}
       </section>
       <section className="panel">
         <h2>{t("ical.title")}</h2>

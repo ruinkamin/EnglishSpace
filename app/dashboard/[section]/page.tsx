@@ -81,6 +81,7 @@ export default async function DashboardSectionPage({
   let inviteCode = "";
   let icalStatus: DataRow | null = null;
   let icalBusyPeriods: { start: string; end: string }[] = [];
+  let publicCalendarId = "";
   let availability: DataRow[] = [];
   let blockedPeriods: DataRow[] = [];
   let attendanceRecords: DataRow[] = [];
@@ -88,6 +89,19 @@ export default async function DashboardSectionPage({
   let settings: DataRow | null = null;
   let googleConnection = null;
 
+
+  {
+    // Public Google Calendar id (migration 006). Tolerated when the column
+    // does not exist yet: the embed panel simply stays hidden.
+    const publicCalendarResult = await supabase
+      .from("workspaces")
+      .select("public_calendar_id")
+      .eq("id", workspaceId)
+      .maybeSingle();
+    if (!publicCalendarResult.error) {
+      publicCalendarId = String(publicCalendarResult.data?.public_calendar_id ?? "");
+    }
+  }
 
   if (section === "students") {
     const baseColumns = "id, auth_user_id, student_code, full_name, email, english_level, learning_goals, ai_enabled, status, created_at";
@@ -479,6 +493,7 @@ export default async function DashboardSectionPage({
       inviteCode={inviteCode}
       icalStatus={icalStatus}
       icalBusyPeriods={icalBusyPeriods}
+      publicCalendarId={publicCalendarId}
     />
   );
 }

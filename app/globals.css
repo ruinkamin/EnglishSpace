@@ -3173,3 +3173,13 @@ html[data-theme="dark"] .calendar-view-switch a.selected {
 @media (max-width: 640px) {
   .account-menu { min-width: min(78vw, 270px); }
 }
+
+.google-calendar-frame {
+  display: block;
+  width: 100%;
+  height: min(70vh, 640px);
+  min-height: 320px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}

@@ -15,6 +15,7 @@ import {
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { normalizeCurrency } from "@/lib/currency";
 import { connectIcalFeed, disconnectIcalFeed, getIcalBusyPeriods, isExternallyBusy } from "@/lib/ical";
+import { parseGoogleCalendarLink } from "@/lib/google-embed";
 import { getWorkspaceContext, requireTutor } from "@/lib/workspace";
 
 function text(data: FormData, key: string, label: string, maxLength = 1000) {
@@ -1418,5 +1419,64 @@ export async function refreshIcalAction(_data?: FormData): Promise<ActionResult>
     revalidatePath("/dashboard/settings");
     revalidatePath("/dashboard/calendar");
     return { ok: true, message: "Занятые периоды iCal обновлены." };
+  });
+}
+
+
+export async function savePublicCalendarAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const parsed = parseGoogleCalendarLink(text(data, "public_calendar_url", "Ссылка на публичный Google Calendar", 2000));
+    if (!parsed) {
+      throw new Error("Неверная ссылка Google Calendar. Вставьте обычную ссылку вида https://calendar.google.com/calendar/u/0?cid=... на публичный календарь.");
+    }
+    const supabase = current.supabase;
+    const { error } = await supabase
+      .from("workspaces")
+      .update({ public_calendar_id: parsed.calendarId })
+      .eq("id", current.workspaceId);
+    if (error) {
+      if (/public_calendar_id/.test(error.message)) {
+        throw new Error("В базе данных не хватает колонки public_calendar_id: выполните миграцию supabase/migrations/202612090006_public_google_calendar.sql в Supabase, затем повторите.");
+      }
+      throw new Error(error.message);
+    }
+    // Best effort only: try the public basic.ics feed for read-only busy
+    // periods. Display via the embed iframe works regardless of this.
+    let busyNote = "";
+    try {
+      await connectIcalFeed(current.workspaceId, parsed.publicIcalUrl);
+      busyNote = " Проверка конфликтов по публичному iCal включена.";
+    } catch {
+      busyNote = " Публичный iCal недоступен (вероятно, календарь не публичный), поэтому проверка конфликтов по нему не включена, но отображение календаря работает.";
+    }
+    revalidatePath("/dashboard/settings");
+    revalidatePath("/dashboard/calendar");
+    return { ok: true, message: `Календарь подключён и отображается на странице Calendar.${busyNote}` };
+  });
+}
+
+export async function disconnectPublicCalendarAction(_data?: FormData): Promise<ActionResult> { void _data;
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const supabase = current.supabase;
+    const { error } = await supabase
+      .from("workspaces")
+      .update({ public_calendar_id: null })
+      .eq("id", current.workspaceId);
+    if (error && /public_calendar_id/.test(error.message)) {
+      throw new Error("В базе данных не хватает колонки public_calendar_id: выполните миграцию supabase/migrations/202612090006_public_google_calendar.sql в Supabase.");
+    }
+    if (error) throw new Error(error.message);
+    try {
+      await disconnectIcalFeed(current.workspaceId);
+    } catch {
+      // Display removal already succeeded; a stale busy connection is harmless.
+    }
+    revalidatePath("/dashboard/settings");
+    revalidatePath("/dashboard/calendar");
+    return { ok: true, message: "Календарь отключён." };
   });
 }
