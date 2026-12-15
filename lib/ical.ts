@@ -360,7 +360,12 @@ export async function isExternallyBusy(
   try {
     periods = await getIcalBusyPeriods(workspaceId);
   } catch {
-    return false;
+    periods = [];
+  }
+  try {
+    periods = periods.concat(await getPreplyBusyPeriods(workspaceId));
+  } catch {
+    // Preply cache is optional; iCal periods above still apply.
   }
   const start = new Date(startsAt).getTime();
   const end = new Date(endsAt).getTime();
@@ -381,4 +386,94 @@ export async function getIcalConnection(workspaceId: string): Promise<IcalConnec
     return null;
   }
   return { status: row.status, last_error: row.last_error, last_synced_at: row.last_synced_at };
+}
+
+// --- Preply ICS (optional external schedule source) ---
+// Preply has no official public calendar API. If the teacher can copy an
+// iCal/ICS feed URL from Preply, it is stored encrypted and its busy
+// periods block bookings exactly like the Google iCal feed. No passwords,
+// no scraping: only a URL the teacher pastes themselves.
+
+type PreplyRow = {
+  preply_ics_encrypted: string | null;
+  preply_busy_periods: BusyPeriod[] | null;
+  preply_last_synced_at: string | null;
+  preply_status: string | null;
+  preply_last_error: string | null;
+};
+
+async function loadPreplyRow(workspaceId: string): Promise<PreplyRow | null> {
+  const supabase = createSupabaseAdminClient();
+  const { data, error } = await supabase.from("workspace_settings")
+    .select("preply_ics_encrypted, preply_busy_periods, preply_last_synced_at, preply_status, preply_last_error")
+    .eq("workspace_id", workspaceId)
+    .maybeSingle();
+  if (error) throw error;
+  return (data ?? null) as PreplyRow | null;
+}
+
+export async function connectPreplyFeed(workspaceId: string, rawUrl: string): Promise<BusyPeriod[]> {
+  const url = await validateIcalUrl(rawUrl);
+  const feed = await fetchIcalText(url.toString());
+  const periods = parseIcalBusyPeriods(feed);
+  const supabase = createSupabaseAdminClient();
+  const { error } = await supabase.from("workspace_settings").update({
+    preply_ics_encrypted: encryptGoogleToken(url.toString()),
+    preply_busy_periods: periods,
+    preply_last_synced_at: new Date().toISOString(),
+    preply_status: "connected",
+    preply_last_error: "",
+  }).eq("workspace_id", workspaceId);
+  if (error) throw error;
+  return periods;
+}
+
+export async function disconnectPreplyFeed(workspaceId: string): Promise<void> {
+  const supabase = createSupabaseAdminClient();
+  const { error } = await supabase.from("workspace_settings").update({
+    preply_ics_encrypted: null,
+    preply_busy_periods: [],
+    preply_last_synced_at: null,
+    preply_status: "",
+    preply_last_error: "",
+  }).eq("workspace_id", workspaceId);
+  if (error) throw error;
+}
+
+export async function getPreplyBusyPeriods(workspaceId: string): Promise<BusyPeriod[]> {
+  const row = await loadPreplyRow(workspaceId).catch(() => null);
+  if (!row?.preply_ics_encrypted) return [];
+  const stale = !row.preply_last_synced_at
+    || Date.now() - new Date(row.preply_last_synced_at).getTime() > REFRESH_AFTER_MS;
+  if (stale) {
+    try {
+      const url = decryptGoogleToken(row.preply_ics_encrypted);
+      const feed = await fetchIcalText(url);
+      const periods = parseIcalBusyPeriods(feed);
+      const supabase = createSupabaseAdminClient();
+      await supabase.from("workspace_settings").update({
+        preply_busy_periods: periods,
+        preply_last_synced_at: new Date().toISOString(),
+        preply_status: "connected",
+        preply_last_error: "",
+      }).eq("workspace_id", workspaceId);
+      return periods;
+    } catch (error) {
+      const supabase = createSupabaseAdminClient();
+      try {
+        await supabase.from("workspace_settings").update({
+          preply_status: "error",
+          preply_last_error: error instanceof Error ? error.message.slice(0, 300) : "Ошибка обновления календаря Preply",
+        }).eq("workspace_id", workspaceId);
+      } catch {
+        // Cache update is best-effort.
+      }
+      return Array.isArray(row.preply_busy_periods) ? row.preply_busy_periods : [];
+    }
+  }
+  return Array.isArray(row.preply_busy_periods) ? row.preply_busy_periods : [];
+}
+
+export async function getPreplyConnection(workspaceId: string): Promise<PreplyRow | null> {
+  return loadPreplyRow(workspaceId).catch(() => null);
 }

@@ -14,7 +14,7 @@ import {
 } from "@/lib/google-calendar";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 import { normalizeCurrency } from "@/lib/currency";
-import { connectIcalFeed, disconnectIcalFeed, getIcalBusyPeriods, isExternallyBusy } from "@/lib/ical";
+import { connectIcalFeed, connectPreplyFeed, disconnectIcalFeed, disconnectPreplyFeed, getIcalBusyPeriods, isExternallyBusy } from "@/lib/ical";
 import { parseGoogleCalendarLink } from "@/lib/google-embed";
 import { getWorkspaceContext, requireTutor } from "@/lib/workspace";
 
@@ -637,6 +637,43 @@ export async function markAttendanceAction(data: FormData): Promise<ActionResult
   });
 }
 
+
+// Best-effort workspace notification with a localized translation key.
+// Failures (e.g. RLS for student senders) never break the main action.
+async function notifyBestEffort(
+  current: Awaited<ReturnType<typeof context>>,
+  recipientId: string | null | undefined,
+  key: string,
+  title: string,
+  body: string,
+  params: Record<string, string> = {},
+) {
+  if (!recipientId) return;
+  await current.supabase.from("notifications").insert({
+    workspace_id: current.workspaceId,
+    recipient_id: recipientId,
+    title,
+    body,
+    kind: key,
+    translation_key: key,
+    translation_params: params,
+  });
+}
+
+function normalizeVocabTerm(term: string): string {
+  return term.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
+async function existingVocabTerms(
+  current: Awaited<ReturnType<typeof context>>,
+  studentId: string,
+) {
+  const { data, error } = await current.supabase.from("vocabulary")
+    .select("term").eq("workspace_id", current.workspaceId).eq("student_id", studentId);
+  if (error) throw error;
+  return new Set((data ?? []).map((row) => normalizeVocabTerm(String(row.term ?? ""))));
+}
+
 export async function createHomeworkAction(data: FormData): Promise<ActionResult> {
   return run(async () => {
     const current = await context();
@@ -645,17 +682,30 @@ export async function createHomeworkAction(data: FormData): Promise<ActionResult
     const title = text(data, "title", "Название задания", 180);
     const instructions = optionalText(data, "instructions", 5000);
     const dueValue = optionalText(data, "due_at", 80);
-    const { error } = await current.supabase.from("homework").insert({
+    const libraryItemId = optionalText(data, "library_item_id", 80);
+    const pageRef = optionalText(data, "page_ref", 300);
+    const baseRow = {
       workspace_id: current.workspaceId,
       student_id: studentId,
       title,
       instructions,
       due_at: dueValue ? new Date(dueValue).toISOString() : null,
       created_by: current.user.id,
+    };
+    let { error } = await current.supabase.from("homework").insert({
+      ...baseRow,
+      library_item_id: libraryItemId || null,
+      page_ref: pageRef,
     });
+    if (error && /library_item_id|page_ref/.test(error.message)) {
+      ({ error } = await current.supabase.from("homework").insert(baseRow));
+    }
     if (error) {
       throw error;
     }
+    const { data: studentRow } = await current.supabase.from("students")
+      .select("auth_user_id").eq("id", studentId).eq("workspace_id", current.workspaceId).maybeSingle();
+    await notifyBestEffort(current, studentRow?.auth_user_id, "notification.homework.assigned", "New homework", `Your tutor assigned: ${title}`, { homework_title: title });
     revalidatePath("/dashboard/homework");
     revalidatePath("/dashboard");
     return { ok: true, message: "Домашнее задание назначено." };
@@ -677,6 +727,9 @@ export async function submitHomeworkAction(data: FormData): Promise<ActionResult
     if (error) {
       throw error;
     }
+    const { data: member } = await current.supabase.from("workspace_members")
+      .select("user_id").eq("workspace_id", current.workspaceId).eq("role", "tutor").limit(1).maybeSingle();
+    await notifyBestEffort(current, member?.user_id, "notification.homework.submitted", "Homework submitted", "A student submitted an assignment.");
     revalidatePath("/dashboard/homework");
     revalidatePath("/dashboard");
     return { ok: true, message: "Ответ отправлен преподавателю." };
@@ -696,6 +749,14 @@ export async function reviewHomeworkSubmissionAction(data: FormData): Promise<Ac
     if (error) {
       throw error;
     }
+    const { data: submission } = await current.supabase.from("homework_submissions")
+      .select("homework_id, homework:homework_id(student_id)").eq("id", id).maybeSingle();
+    const studentIdOfSub = (submission?.homework as { student_id?: string } | null)?.student_id;
+    if (studentIdOfSub) {
+      const { data: studentRow } = await current.supabase.from("students")
+        .select("auth_user_id").eq("id", studentIdOfSub).maybeSingle();
+      await notifyBestEffort(current, studentRow?.auth_user_id, "notification.homework.reviewed", "Homework reviewed", "Your tutor left feedback on your answer.");
+    }
     revalidatePath("/dashboard/homework");
     return { ok: true, message: "Ответ проверен, комментарий сохранён." };
   });
@@ -705,12 +766,17 @@ export async function addVocabularyAction(data: FormData): Promise<ActionResult>
   return run(async () => {
     const current = await context();
     requireTutor(current.role);
+    const studentId = text(data, "student_id", "Ученик", 80);
+    const term = text(data, "term", "Слово или выражение", 120);
+    const known = await existingVocabTerms(current, studentId);
+    if (known.has(normalizeVocabTerm(term))) {
+      throw new Error("Это слово уже есть в словаре ученика.");
+    }
     const { error } = await current.supabase.from("vocabulary").insert({
       workspace_id: current.workspaceId,
-      student_id: text(data, "student_id", "Ученик", 80),
-      term: text(data, "term", "Слово или выражение", 120),
+      student_id: studentId,
+      term,
       translation: optionalText(data, "translation", 500),
-      transcription: optionalText(data, "transcription", 200),
       example: optionalText(data, "example", 1000),
       category: optionalText(data, "category", 80),
       approved_by: current.user.id,
@@ -965,6 +1031,7 @@ export async function sendMessageAction(data: FormData): Promise<ActionResult> {
     if (error) {
       throw error;
     }
+    await notifyBestEffort(current, recipientId, "notification.message.received", "New message", "You have a new message.");
     revalidatePath("/dashboard/messages");
     return { ok: true, message: "Сообщение отправлено в кабинет получателя." };
   });
@@ -1115,19 +1182,33 @@ export async function updateStudentAction(data: FormData): Promise<ActionResult>
       learning_goals: optionalText(data, "learning_goals", 2000),
       updated_at: new Date().toISOString(),
     };
+    const rawPerWeek = optionalText(data, "lessons_per_week", 20);
+    const lessonsPerWeek = rawPerWeek && ["1", "2", "3", "4"].includes(rawPerWeek) ? Number(rawPerWeek) : null;
     let { error } = await current.supabase.from("students").update({
       ...baseUpdate,
       lesson_price: lessonPrice,
       lesson_minutes: lessonMinutes,
+      lessons_per_week: lessonsPerWeek,
       needs_setup: false,
     }).eq("id", studentId).eq("workspace_id", current.workspaceId);
     let warning: string | undefined;
+    if (error && /lessons_per_week/.test(error.message)) {
+      ({ error } = await current.supabase.from("students").update({
+        ...baseUpdate,
+        lesson_price: lessonPrice,
+        lesson_minutes: lessonMinutes,
+        needs_setup: false,
+      }).eq("id", studentId).eq("workspace_id", current.workspaceId));
+      if (!error) {
+        warning = "Частота занятий в неделю требует миграцию 007 в Supabase.";
+      }
+    }
     if (error) {
       // Migration 005 columns missing: save the base fields, tell the teacher.
       ({ error } = await current.supabase.from("students").update(baseUpdate)
         .eq("id", studentId).eq("workspace_id", current.workspaceId));
       if (!error) {
-        warning = "Профиль обновлён, но цена и длительность занятия требуют миграцию 005 в Supabase.";
+        warning = warning ?? "Профиль обновлён, но цена и длительность занятия требуют миграцию 005 в Supabase.";
       }
     }
     if (error) { throw error; }
@@ -1140,13 +1221,30 @@ export async function updateVocabularyAction(data: FormData): Promise<ActionResu
   return run(async () => {
     const current = await context();
     requireTutor(current.role);
+    const vocabId = text(data, "id", "Слово", 80);
+    const term = text(data, "term", "Слово или выражение", 120);
+    const { data: existingRow } = await current.supabase.from("vocabulary")
+      .select("student_id").eq("id", vocabId).eq("workspace_id", current.workspaceId).maybeSingle();
+    if (existingRow) {
+      const known = await existingVocabTerms(current, String(existingRow.student_id));
+      const normalized = normalizeVocabTerm(term);
+      const own = normalizeVocabTerm(String(existingRow.student_id));
+      void own;
+      // duplicate only if another row holds the same normalized term
+      const { data: dupRows } = await current.supabase.from("vocabulary")
+        .select("id, term").eq("workspace_id", current.workspaceId).eq("student_id", existingRow.student_id)
+        .neq("id", vocabId);
+      if ((dupRows ?? []).some((row) => normalizeVocabTerm(String(row.term ?? "")) === normalized)) {
+        throw new Error("Это слово уже есть в словаре ученика.");
+      }
+      void known;
+    }
     const { error } = await current.supabase.from("vocabulary").update({
-      term: text(data, "term", "Слово или выражение", 120),
+      term,
       translation: optionalText(data, "translation", 500),
-      transcription: optionalText(data, "transcription", 200),
       example: optionalText(data, "example", 1000),
       category: optionalText(data, "category", 80),
-    }).eq("id", text(data, "id", "Слово", 80)).eq("workspace_id", current.workspaceId);
+    }).eq("id", vocabId).eq("workspace_id", current.workspaceId);
     if (error) { throw error; }
     revalidatePath("/dashboard/vocabulary");
     return { ok: true, message: "Слово обновлено." };
@@ -1478,5 +1576,223 @@ export async function disconnectPublicCalendarAction(_data?: FormData): Promise<
     revalidatePath("/dashboard/settings");
     revalidatePath("/dashboard/calendar");
     return { ok: true, message: "Календарь отключён." };
+  });
+}
+
+export async function deletePaymentAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const paymentId = text(data, "payment_id", "Платёж", 80);
+    const { error } = await current.supabase.from("payments").delete()
+      .eq("id", paymentId).eq("workspace_id", current.workspaceId);
+    if (error) { throw error; }
+    revalidatePath("/dashboard/payments");
+    revalidatePath("/dashboard/students");
+    return { ok: true, message: "Платёж удалён, баланс ученика пересчитан." };
+  });
+}
+
+export async function addSuggestedVocabularyAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const studentId = text(data, "student_id", "Ученик", 80);
+    const raw = text(data, "words_json", "Слова", 20000);
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw new Error("Некорректный список слов.");
+    }
+    if (!Array.isArray(parsed)) {
+      throw new Error("Некорректный список слов.");
+    }
+    const known = await existingVocabTerms(current, studentId);
+    const rows: { workspace_id: string; student_id: string; term: string; translation: string; example: string; approved_by: string }[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed.slice(0, 60)) {
+      if (!item || typeof item !== "object") continue;
+      const candidate = item as Record<string, unknown>;
+      const term = typeof candidate.term === "string" ? candidate.term.trim().slice(0, 120) : "";
+      if (!term) continue;
+      const normalized = normalizeVocabTerm(term);
+      if (known.has(normalized) || seen.has(normalized)) continue;
+      seen.add(normalized);
+      rows.push({
+        workspace_id: current.workspaceId,
+        student_id: studentId,
+        term,
+        translation: typeof candidate.translation === "string" ? candidate.translation.trim().slice(0, 500) : "",
+        example: typeof candidate.example === "string" ? candidate.example.trim().slice(0, 1000) : "",
+        approved_by: current.user.id,
+      });
+    }
+    if (rows.length === 0) {
+      return { ok: true, message: "Новых слов не найдено: все предложения уже есть в словаре ученика." };
+    }
+    const { error } = await current.supabase.from("vocabulary").insert(rows);
+    if (error) { throw error; }
+    revalidatePath("/dashboard/vocabulary");
+    return { ok: true, message: `В словарь ученика добавлено слов: ${rows.length}.` };
+  });
+}
+
+type PaymentDetail = {
+  id: string;
+  label: string;
+  recipient: string;
+  bank: string;
+  iban: string;
+  instructions: string;
+};
+
+async function readPaymentDetails(current: Awaited<ReturnType<typeof context>>): Promise<PaymentDetail[]> {
+  const { data, error } = await current.supabase.from("workspace_settings")
+    .select("payment_details").eq("workspace_id", current.workspaceId).maybeSingle();
+  if (error) {
+    if (/payment_details/.test(error.message)) return [];
+    throw error;
+  }
+  return Array.isArray(data?.payment_details) ? (data.payment_details as PaymentDetail[]) : [];
+}
+
+export async function savePaymentDetailsAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const detail: PaymentDetail = {
+      id: optionalText(data, "detail_id", 80) || crypto.randomUUID(),
+      label: text(data, "label", "Название", 120),
+      recipient: optionalText(data, "recipient", 200),
+      bank: optionalText(data, "bank", 200),
+      iban: optionalText(data, "iban", 200),
+      instructions: optionalText(data, "instructions", 1000),
+    };
+    const existing = await readPaymentDetails(current);
+    const next = existing.some((item) => item.id === detail.id)
+      ? existing.map((item) => (item.id === detail.id ? detail : item))
+      : [...existing, detail];
+    const { error } = await current.supabase.from("workspace_settings")
+      .update({ payment_details: next }).eq("workspace_id", current.workspaceId);
+    if (error) {
+      if (/payment_details/.test(error.message)) {
+        throw new Error("В базе данных не хватает колонки payment_details: выполните миграцию supabase/migrations/202612090007_student_profile_payments_preply.sql в Supabase.");
+      }
+      throw error;
+    }
+    revalidatePath("/dashboard/settings");
+    revalidatePath("/dashboard/payments");
+    return { ok: true, message: "Реквизиты для оплаты сохранены." };
+  });
+}
+
+export async function deletePaymentDetailAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const id = text(data, "detail_id", "Реквизиты", 80);
+    const existing = await readPaymentDetails(current);
+    const next = existing.filter((item, idx) => (item.id || String(idx)) !== id);
+    const { error } = await current.supabase.from("workspace_settings")
+      .update({ payment_details: next }).eq("workspace_id", current.workspaceId);
+    if (error) { throw error; }
+    revalidatePath("/dashboard/settings");
+    revalidatePath("/dashboard/payments");
+    return { ok: true, message: "Реквизиты для оплаты удалены." };
+  });
+}
+
+export async function setMainBookAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const studentId = text(data, "student_id", "Ученик", 80);
+    const libraryItemId = optionalText(data, "library_item_id", 80) || null;
+    const { error } = await current.supabase.from("students")
+      .update({ main_book_id: libraryItemId })
+      .eq("id", studentId).eq("workspace_id", current.workspaceId);
+    if (error) {
+      if (/main_book_id/.test(error.message)) {
+        throw new Error("В базе данных не хватает колонки main_book_id: выполните миграцию supabase/migrations/202612090007_student_profile_payments_preply.sql в Supabase.");
+      }
+      throw error;
+    }
+    revalidatePath(`/dashboard/students/${studentId}`);
+    revalidatePath("/dashboard/students");
+    return { ok: true, message: libraryItemId ? "Основная книга ученика сохранена." : "Основная книга снята." };
+  });
+}
+
+export async function unassignLibraryItemAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const studentId = text(data, "student_id", "Ученик", 80);
+    const libraryItemId = text(data, "library_item_id", "Материал", 80);
+    const { error } = await current.supabase.from("library_assignments").delete()
+      .eq("workspace_id", current.workspaceId)
+      .eq("student_id", studentId)
+      .eq("library_item_id", libraryItemId);
+    if (error) { throw error; }
+    await current.supabase.from("students").update({ main_book_id: null })
+      .eq("id", studentId).eq("workspace_id", current.workspaceId).eq("main_book_id", libraryItemId);
+    revalidatePath(`/dashboard/students/${studentId}`);
+    revalidatePath("/dashboard/library");
+    return { ok: true, message: "Книга убрана у ученика. В общей библиотеке материал сохранён." };
+  });
+}
+
+export async function markConversationReadAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    const otherId = text(data, "other_id", "Собеседник", 80);
+    const { error } = await current.supabase.from("messages")
+      .update({ read_at: new Date().toISOString() })
+      .eq("workspace_id", current.workspaceId)
+      .eq("recipient_id", current.user.id)
+      .eq("sender_id", otherId)
+      .is("read_at", null);
+    if (error) { throw error; }
+    revalidatePath("/dashboard/messages");
+    return { ok: true, message: "Сообщения отмечены прочитанными." };
+  });
+}
+
+export async function returnHomeworkSubmissionAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const id = text(data, "submission_id", "Ответ", 80);
+    const feedback = optionalText(data, "feedback", 5000);
+    const { error } = await current.supabase.from("homework_submissions")
+      .update({ status: "returned", feedback: feedback || "Пожалуйста, доработайте ответ." })
+      .eq("id", id).eq("workspace_id", current.workspaceId);
+    if (error) { throw error; }
+    revalidatePath("/dashboard/homework");
+    return { ok: true, message: "Работа возвращена ученику на доработку." };
+  });
+}
+
+export async function connectPreplyAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const periods = await connectPreplyFeed(current.workspaceId, text(data, "preply_url", "Ссылка iCal Preply", 2000));
+    revalidatePath("/dashboard/settings");
+    revalidatePath("/dashboard/calendar");
+    return { ok: true, message: `Календарь Preply подключён: заблокировано периодов: ${periods.length}.` };
+  });
+}
+
+export async function disconnectPreplyAction(_data?: FormData): Promise<ActionResult> {
+  void _data;
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    await disconnectPreplyFeed(current.workspaceId);
+    revalidatePath("/dashboard/settings");
+    revalidatePath("/dashboard/calendar");
+    return { ok: true, message: "Календарь Preply отключён." };
   });
 }

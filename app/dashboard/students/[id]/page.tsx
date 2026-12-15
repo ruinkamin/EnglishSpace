@@ -1,0 +1,346 @@
+import Link from "next/link";
+import { notFound, redirect } from "next/navigation";
+import {
+  ActionButton,
+  AttendanceCalendar,
+  DataForm,
+  PaymentDetailsList,
+  VocabularyModule,
+  levelOptions,
+  perWeekOptions,
+  type Row,
+} from "@/components/module-page";
+import {
+  assignLibraryItemAction,
+  deletePaymentAction,
+  setMainBookAction,
+  unassignLibraryItemAction,
+  updateStudentAction,
+} from "@/app/actions/data";
+import { getWorkspaceContext } from "@/lib/workspace";
+import { normalizeCurrency } from "@/lib/currency";
+import { cookies } from "next/headers";
+import { isLocale, translate, type Locale } from "@/lib/i18n/messages";
+
+const TABS = ["overview", "lessons", "attendance", "payments", "vocabulary", "books", "homework", "notes"] as const;
+type Tab = (typeof TABS)[number];
+
+function raise(error: { message: string } | null) {
+  if (error) {
+    throw new Error(error.message);
+  }
+}
+
+function text(value: unknown): string {
+  return value === null || value === undefined ? "" : String(value);
+}
+
+export default async function StudentProfilePage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ tab?: string }>;
+}) {
+  const [{ id }, { tab: rawTab }] = await Promise.all([params, searchParams]);
+  const tab: Tab = (TABS as readonly string[]).includes(rawTab ?? "") ? (rawTab as Tab) : "overview";
+  const cookieLocale = (await cookies()).get("english-space-locale")?.value;
+  const locale: Locale = isLocale(cookieLocale) ? cookieLocale : "en";
+  const t = (key: string) => translate(locale, key);
+  const current = await getWorkspaceContext();
+  if (!current) {
+    redirect("/login");
+  }
+  if (current.role !== "tutor") {
+    redirect("/dashboard");
+  }
+  const { supabase, workspaceId } = current;
+
+  const baseColumns = "id, auth_user_id, student_code, full_name, email, english_level, learning_goals, ai_enabled, status, created_at";
+  const fullResult = await supabase.from("students")
+    .select(`${baseColumns}, lesson_price, lesson_minutes, needs_setup, lessons_per_week, main_book_id`)
+    .eq("workspace_id", workspaceId).eq("id", id).maybeSingle();
+  let student: Record<string, unknown> | null = null;
+  if (!fullResult.error) {
+    student = fullResult.data as Record<string, unknown> | null;
+  } else {
+    const baseResult = await supabase.from("students").select(baseColumns)
+      .eq("workspace_id", workspaceId).eq("id", id).maybeSingle();
+    raise(baseResult.error);
+    student = baseResult.data as Record<string, unknown> | null;
+  }
+  if (!student) {
+    notFound();
+  }
+
+  const workspaceResult = await supabase.from("workspaces").select("*").eq("id", workspaceId).maybeSingle();
+  const workspace = (workspaceResult.data ?? {}) as Record<string, unknown>;
+  const currency = normalizeCurrency(workspace.currency);
+  const workspacePrice = Number(workspace.default_lesson_price ?? workspace.default_price ?? workspace.lesson_price ?? 0) || 0;
+  const studentPriceRaw = student.lesson_price;
+  const price = typeof studentPriceRaw === "number" && studentPriceRaw > 0 ? studentPriceRaw : workspacePrice;
+
+  const needsNote = await supabase.from("student_private_notes").select("note").eq("workspace_id", workspaceId).eq("student_id", id).order("created_at", { ascending: false }).limit(1).maybeSingle();
+  const privateNote = !needsNote.error ? text(needsNote.data?.note) : "";
+
+  const paymentsResult = await supabase.from("payments")
+    .select("id, amount, currency, status, description, created_at")
+    .eq("workspace_id", workspaceId).eq("student_id", id).order("created_at", { ascending: false }).limit(100);
+  raise(paymentsResult.error);
+  const payments = paymentsResult.data ?? [];
+  const paidTotal = payments.filter((p) => p.status === "confirmed").reduce((sum, p) => sum + Number(p.amount ?? 0), 0);
+  const paidLessons = price > 0 ? Math.floor(paidTotal / price) : null;
+  const moneyRemainder = price > 0 && paidLessons !== null ? Math.round((paidTotal - paidLessons * price) * 100) / 100 : paidTotal;
+
+  const lessonsResult = await supabase.from("lessons")
+    .select("id, starts_at, ends_at, topic, status, meeting_url")
+    .eq("workspace_id", workspaceId).eq("student_id", id).order("starts_at", { ascending: false }).limit(100);
+  raise(lessonsResult.error);
+  const lessons = lessonsResult.data ?? [];
+
+  const attendanceResult = await supabase.from("attendance")
+    .select("id, status, marked_at, lessons(starts_at)")
+    .eq("workspace_id", workspaceId).eq("student_id", id).order("marked_at", { ascending: false }).limit(365);
+  raise(attendanceResult.error);
+  const attendance = attendanceResult.data ?? [];
+  const attendedCount = attendance.filter((row) => row.status === "attended").length;
+  const remaining = paidLessons === null ? null : paidLessons - attendedCount;
+
+  const vocabularyResult = await supabase.from("vocabulary")
+    .select("id, student_id, term, translation, example, category, learned, students(id, full_name)")
+    .eq("workspace_id", workspaceId).eq("student_id", id).order("term", { ascending: true }).limit(500);
+  raise(vocabularyResult.error);
+
+  const assignmentsResult = await supabase.from("library_assignments")
+    .select("library_item_id").eq("workspace_id", workspaceId).eq("student_id", id);
+  const assignedIds = !assignmentsResult.error ? (assignmentsResult.data ?? []).map((row) => String(row.library_item_id)) : [];
+
+  const libraryResult = await supabase.from("library_items")
+    .select("id, parent_id, title, item_type, storage_path, mime_type, file_size, created_at")
+    .eq("workspace_id", workspaceId).order("created_at", { ascending: false }).limit(200);
+  const library = !libraryResult.error ? (libraryResult.data ?? []) : [];
+  const assignedBooks = library.filter((item) => assignedIds.includes(String(item.id)));
+  const mainBookId = text(student.main_book_id);
+  const mainBook = library.find((item) => String(item.id) === mainBookId);
+
+  let paymentDetails: Row[] = [];
+  const settingsResult = await supabase.from("workspace_settings").select("payment_details").eq("workspace_id", workspaceId).maybeSingle();
+  if (!settingsResult.error && Array.isArray(settingsResult.data?.payment_details)) {
+    paymentDetails = settingsResult.data.payment_details as Row[];
+  }
+
+  const homeworkResult = await supabase.from("homework")
+    .select("id, title, instructions, due_at, status, page_ref")
+    .eq("workspace_id", workspaceId).eq("student_id", id).order("created_at", { ascending: false }).limit(100);
+  raise(homeworkResult.error);
+  const homework = homeworkResult.data ?? [];
+
+  const lessonsPerWeek = typeof student.lessons_per_week === "number" ? student.lessons_per_week : null;
+  const initials = text(student.full_name).split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
+  const studentOption = [{ id, full_name: text(student.full_name) }];
+
+  const nav = (key: Tab, labelKey: string) => (
+    <Link key={key} href={`/dashboard/students/${id}?tab=${key}`} className={tab === key ? "profile-tab is-active" : "profile-tab"}>{t(labelKey)}</Link>
+  );
+
+  return (
+    <div className="student-profile-page">
+      <div className="profile-header panel">
+        <span className="avatar large">{initials}</span>
+        <div className="record-main">
+          <h1>{text(student.full_name)}</h1>
+          <span>{text(student.email)}</span>
+          <small>{text(student.status)}{student.needs_setup ? " · " : ""}</small>
+          {student.needs_setup ? <span className="badge">needs-setup</span> : null}
+        </div>
+      </div>
+      <nav className="profile-tabs">
+        {nav("overview", "student.tabOverview")}
+        {nav("lessons", "student.tabLessons")}
+        {nav("attendance", "student.tabAttendance")}
+        {nav("payments", "student.tabPayments")}
+        {nav("vocabulary", "student.tabVocabulary")}
+        {nav("books", "student.tabBooks")}
+        {nav("homework", "student.tabHomework")}
+        {nav("notes", "student.tabNotes")}
+      </nav>
+
+      {tab === "overview" && (
+        <section className="panel">
+          <dl className="profile-facts">
+            <div><dt>{t("student.level")}</dt><dd>{text(student.english_level)}</dd></div>
+            <div><dt>{t("student.price")}</dt><dd>{price > 0 ? `${price} ${currency}` : "—"}</dd></div>
+            <div><dt>{t("student.duration")}</dt><dd>{student.lesson_minutes ? `${text(student.lesson_minutes)} min` : "—"}</dd></div>
+            <div><dt>{t("student.lessonsPerWeek")}</dt><dd>{lessonsPerWeek ? perWeekOptions.find((o) => o.value === String(lessonsPerWeek))?.label ?? String(lessonsPerWeek) : t("student.perWeekCustom")}</dd></div>
+            <div><dt>{t("student.mainBook")}</dt><dd>{mainBook ? text(mainBook.title) : "—"}</dd></div>
+            <div><dt>{t("payments.paidLessons")}</dt><dd>{paidLessons ?? "—"}</dd></div>
+            <div><dt>{t("payments.usedLessons")}</dt><dd>{attendedCount}</dd></div>
+            <div><dt>{t("payments.remainingLessons")}</dt><dd>{remaining ?? "—"}</dd></div>
+            <div><dt>{t("payments.totalPaid")}</dt><dd>{paidTotal} {currency}</dd></div>
+            <div><dt>{t("payments.moneyRemainder")}</dt><dd>{moneyRemainder} {currency}</dd></div>
+          </dl>
+          <h2>{t("student.editProfile")}</h2>
+          <DataForm
+            action={updateStudentAction}
+            students={[]}
+            hiddenFields={{ student_id: id }}
+            buttonLabel="common.save"
+            initialValues={{
+              full_name: text(student.full_name),
+              email: text(student.email),
+              english_level: text(student.english_level) || "A1",
+              learning_goals: text(student.learning_goals),
+              private_notes: privateNote,
+              lesson_price: typeof student.lesson_price === "number" ? String(student.lesson_price) : "",
+              lesson_minutes: typeof student.lesson_minutes === "number" ? String(student.lesson_minutes) : "",
+              lessons_per_week: lessonsPerWeek ? String(lessonsPerWeek) : "",
+            }}
+            fields={[
+              { name: "full_name", label: "field.fullName", required: true },
+              { name: "email", label: "field.email", type: "email" },
+              { name: "english_level", label: "field.level", type: "select", required: true, options: levelOptions },
+              { name: "lesson_price", label: "field.lessonPrice", type: "number", min: 0, step: 0.01 },
+              { name: "lesson_minutes", label: "field.lessonMinutes", type: "number", min: 15, max: 240 },
+              { name: "lessons_per_week", label: "student.lessonsPerWeek", type: "select", options: perWeekOptions },
+              { name: "learning_goals", label: "field.goals", type: "textarea" },
+              { name: "private_notes", label: "student.privateNotes", type: "textarea" },
+            ]}
+          />
+        </section>
+      )}
+
+      {tab === "lessons" && (
+        <section className="panel">
+          <h2>{t("student.tabLessons")}</h2>
+          {lessons.length ? (
+            <div className="record-list">
+              {lessons.map((lesson) => (
+                <article className="record-row" key={String(lesson.id)}>
+                  <div className="record-main">
+                    <strong>{text(lesson.topic) || "—"}</strong>
+                    <span>{text(lesson.starts_at)} · {text(lesson.status)}</span>
+                  </div>
+                  {lesson.meeting_url ? <a href={text(lesson.meeting_url)} target="_blank" rel="noreferrer">link</a> : null}
+                </article>
+              ))}
+            </div>
+          ) : <p className="module-help">{t("student.noLessons")}</p>}
+        </section>
+      )}
+
+      {tab === "attendance" && (
+        <section className="panel">
+          <h2>{t("student.tabAttendance")}</h2>
+          <AttendanceCalendar records={attendance as Row[]} lessonsPerWeek={lessonsPerWeek} />
+        </section>
+      )}
+
+      {tab === "payments" && (
+        <section className="panel">
+          <h2>{t("student.tabPayments")}</h2>
+          <dl className="profile-facts">
+            <div><dt>{t("payments.pricePerLesson")}</dt><dd>{price > 0 ? `${price} ${currency}` : "—"}</dd></div>
+            <div><dt>{t("payments.paidLessons")}</dt><dd>{paidLessons ?? "—"}</dd></div>
+            <div><dt>{t("payments.usedLessons")}</dt><dd>{attendedCount}</dd></div>
+            <div><dt>{t("payments.remainingLessons")}</dt><dd>{remaining ?? "—"}</dd></div>
+            <div><dt>{t("payments.totalPaid")}</dt><dd>{paidTotal} {currency}</dd></div>
+            <div><dt>{t("payments.moneyRemainder")}</dt><dd>{moneyRemainder} {currency}</dd></div>
+          </dl>
+          {payments.length ? (
+            <div className="record-list">
+              {payments.map((payment) => (
+                <article className="record-row" key={String(payment.id)}>
+                  <div className="record-main">
+                    <strong>{Number(payment.amount)} {text(payment.currency) || currency}</strong>
+                    <span>{text(payment.description)} · {text(payment.status)} · {text(payment.created_at)}</span>
+                  </div>
+                  <ActionButton label="common.delete" action={deletePaymentAction} data={{ id: String(payment.id) }} confirmMessage="common.deleteConfirm" secondary />
+                </article>
+              ))}
+            </div>
+          ) : <p className="module-help">{t("payments.noPayments")}</p>}
+          <PaymentDetailsList details={paymentDetails} />
+        </section>
+      )}
+
+      {tab === "vocabulary" && (
+        <VocabularyModule role="tutor" records={(vocabularyResult.data ?? []) as Row[]} students={studentOption} />
+      )}
+
+      {tab === "books" && (
+        <section className="panel">
+          <h2>{t("student.tabBooks")}</h2>
+          <DataForm
+            action={assignLibraryItemAction}
+            students={[]}
+            hiddenFields={{ student_id: id }}
+            buttonLabel="student.addBook"
+            fields={[
+              { name: "library_item_id", label: "field.book", type: "select", required: true, options: library.filter((item) => item.item_type !== "folder").map((item) => ({ value: String(item.id), label: text(item.title) })) },
+            ]}
+          />
+          {assignedBooks.length ? (
+            <div className="record-list">
+              {assignedBooks.map((book) => (
+                <article className="record-row" key={String(book.id)}>
+                  <div className="record-main">
+                    <strong>{text(book.title)}{String(book.id) === mainBookId ? " ★" : ""}</strong>
+                    <span>{text(book.item_type)}</span>
+                  </div>
+                  {String(book.id) !== mainBookId && (
+                    <ActionButton label="student.setMainBook" action={setMainBookAction} data={{ student_id: id, library_item_id: String(book.id) }} secondary />
+                  )}
+                  <ActionButton label="common.delete" action={unassignLibraryItemAction} data={{ student_id: id, library_item_id: String(book.id) }} confirmMessage="common.deleteConfirm" secondary />
+                </article>
+              ))}
+            </div>
+          ) : <p className="module-help">{t("student.noBooks")}</p>}
+        </section>
+      )}
+
+      {tab === "homework" && (
+        <section className="panel">
+          <h2>{t("student.tabHomework")}</h2>
+          {homework.length ? (
+            <div className="record-list">
+              {homework.map((item) => (
+                <article className="record-row" key={String(item.id)}>
+                  <div className="record-main">
+                    <strong>{text(item.title)}</strong>
+                    <span>{text(item.instructions)}{item.page_ref ? ` · ${text(item.page_ref)}` : ""} · {text(item.status)}{item.due_at ? ` · ${text(item.due_at)}` : ""}</span>
+                  </div>
+                </article>
+              ))}
+            </div>
+          ) : <p className="module-help">{t("homework.empty")}</p>}
+        </section>
+      )}
+
+      {tab === "notes" && (
+        <section className="panel">
+          <h2>{t("student.privateNotes")}</h2>
+          <DataForm
+            action={updateStudentAction}
+            students={[]}
+            hiddenFields={{ student_id: id }}
+            buttonLabel="common.save"
+            initialValues={{
+              full_name: text(student.full_name),
+              email: text(student.email),
+              english_level: text(student.english_level) || "A1",
+              learning_goals: text(student.learning_goals),
+              private_notes: privateNote,
+              lesson_price: typeof student.lesson_price === "number" ? String(student.lesson_price) : "",
+              lesson_minutes: typeof student.lesson_minutes === "number" ? String(student.lesson_minutes) : "",
+              lessons_per_week: lessonsPerWeek ? String(lessonsPerWeek) : "",
+            }}
+            fields={[
+              { name: "private_notes", label: "student.privateNotes", type: "textarea", required: true },
+              { name: "learning_goals", label: "field.goals", type: "textarea" },
+            ]}
+          />
+        </section>
+      )}
+    </div>
+  );
+}

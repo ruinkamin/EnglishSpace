@@ -3183,3 +3183,58 @@ html[data-theme="dark"] .calendar-view-switch a.selected {
   border-radius: 12px;
   background: var(--surface);
 }
+
+
+/* Student profile page */
+.student-profile-page { display: grid; gap: 1rem; }
+.profile-header { display: flex; gap: 1rem; align-items: center; }
+.profile-tabs { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.profile-tab { padding: 0.45rem 0.85rem; border-radius: 999px; border: 1px solid var(--border, #ddd); text-decoration: none; color: inherit; }
+.profile-tab.is-active { font-weight: 700; border-color: currentColor; }
+.profile-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 0.8rem; margin: 0 0 1rem; }
+.profile-facts dt { opacity: 0.7; font-size: 0.85rem; }
+.profile-facts dd { margin: 0.15rem 0 0; font-weight: 600; }
+
+/* Vocabulary list */
+.vocab-list { display: grid; gap: 0.5rem; margin-top: 1rem; }
+.vocab-row { display: flex; gap: 0.7rem; align-items: flex-start; padding: 0.7rem 0.8rem; border: 1px solid var(--border, #ddd); border-radius: 0.9rem; }
+.vocab-row .record-main { flex: 1; min-width: 0; display: grid; gap: 0.15rem; }
+.speak-button { flex: none; width: 2.2rem; height: 2.2rem; border-radius: 999px; cursor: pointer; }
+.vocab-examples blockquote { margin: 0.3rem 0 0; }
+.vocab-quick-add { margin-top: 1rem; }
+
+/* AI lesson words */
+.aiwords-list { display: grid; gap: 0.5rem; margin-top: 0.8rem; }
+.aiword-row { display: flex; gap: 0.6rem; align-items: center; padding: 0.55rem 0.7rem; border: 1px solid var(--border, #ddd); border-radius: 0.8rem; }
+.aiword-row input[type="text"] { flex: 1; min-width: 0; }
+
+/* Chat */
+.chat-layout { align-items: start; }
+.chat-dialog-list { display: grid; gap: 0.4rem; }
+.chat-dialog-item { display: flex; gap: 0.7rem; align-items: center; width: 100%; text-align: left; padding: 0.6rem; border-radius: 0.9rem; border: 1px solid transparent; background: transparent; color: inherit; cursor: pointer; }
+.chat-dialog-item.is-active { border-color: var(--border, #ddd); }
+.chat-dialog-main { flex: 1; min-width: 0; display: grid; gap: 0.1rem; }
+.chat-dialog-main small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.8; }
+.chat-dialog-meta { display: grid; gap: 0.2rem; justify-items: end; }
+.unread-badge { min-width: 1.4rem; height: 1.4rem; padding: 0 0.35rem; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 0.8rem; font-weight: 700; background: var(--accent, #6d5df6); color: #fff; }
+.avatar.small { width: 2.2rem; height: 2.2rem; flex: none; }
+.chat-thread { display: grid; gap: 0.6rem; margin: 1rem 0; }
+.chat-date-separator { text-align: center; opacity: 0.65; font-size: 0.85rem; margin: 0.4rem 0; }
+.chat-bubble { max-width: 75%; padding: 0.55rem 0.8rem; border-radius: 1rem; border: 1px solid var(--border, #ddd); }
+.chat-bubble.own { margin-left: auto; }
+.chat-bubble.other { margin-right: auto; }
+.chat-bubble p { margin: 0.2rem 0 0; white-space: pre-wrap; }
+.chat-author { opacity: 0.7; font-size: 0.8rem; }
+.chat-send-form { margin-top: 0.8rem; }
+
+/* Payment details */
+.payment-details-list { display: grid; gap: 0.5rem; margin-top: 1rem; }
+.payment-detail { display: grid; gap: 0.15rem; padding: 0.7rem 0.8rem; border: 1px solid var(--border, #ddd); border-radius: 0.9rem; }
+
+/* Attendance */
+.attendance-square.future { opacity: 0.35; }
+
+@media (max-width: 640px) {
+  .chat-bubble { max-width: 92%; }
+  .vocab-row { flex-wrap: wrap; }
+}

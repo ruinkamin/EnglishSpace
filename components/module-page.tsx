@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import type { ActionResult } from "@/app/actions/auth";
 import { useI18n } from "@/components/locale-provider";
 import { translateActionText } from "@/lib/i18n/action-text";
@@ -55,6 +55,14 @@ import {
   savePaymentReminderTemplateAction,
   sendPaymentReminderAction,
   toggleVocabularyAction,
+  deletePaymentAction,
+  deletePaymentDetailAction,
+  savePaymentDetailsAction,
+  returnHomeworkSubmissionAction,
+  markConversationReadAction,
+  connectPreplyAction,
+  disconnectPreplyAction,
+  addSuggestedVocabularyAction,
   updateStudentAction,
   updateVocabularyAction,
   updateStudentStatusAction,
@@ -77,8 +85,8 @@ export type ModuleKey =
   | "settings"
   | "profile";
 
-type Row = Record<string, unknown>;
-type StudentOption = { id: string; full_name: string; status?: string };
+export type Row = Record<string, unknown>;
+type StudentOption = { id: string; full_name: string; status?: string; lesson_price?: number | null };
 type FieldOption = { value: string; label: string };
 type Field = {
   name: string;
@@ -111,7 +119,7 @@ const headings: Record<ModuleKey, { title: string; eyebrow: string; description:
   profile: { title: "module.profile.title", eyebrow: "module.profile.eyebrow", description: "module.profile.description" },
 };
 
-const levelOptions: FieldOption[] = [
+export const levelOptions: FieldOption[] = [
   { value: "Pre-A1", label: "Pre-A1" },
   { value: "A1", label: "A1" },
   { value: "A2", label: "A2" },
@@ -119,6 +127,13 @@ const levelOptions: FieldOption[] = [
   { value: "B2", label: "B2" },
   { value: "C1", label: "C1" },
   { value: "C2", label: "C2" },
+];
+export const perWeekOptions: FieldOption[] = [
+  { value: "", label: "student.perWeekCustom" },
+  { value: "1", label: "student.perWeek1" },
+  { value: "2", label: "student.perWeek2" },
+  { value: "3", label: "student.perWeek3" },
+  { value: "4", label: "student.perWeek4" },
 ];
 
 const weekdayOptions: FieldOption[] = [
@@ -268,7 +283,7 @@ function Feedback({ result }: { result: ActionResult | null }) {
   );
 }
 
-function DataForm({
+export function DataForm({
   fields,
   students,
   action,
@@ -329,7 +344,7 @@ function DataForm({
   );
 }
 
-function ActionButton({
+export function ActionButton({
   label,
   action,
   data,
@@ -439,6 +454,10 @@ export function ModulePage({
   icalStatus = null,
   icalBusyPeriods = [],
   publicCalendarId = "",
+  paymentDetails = [],
+  books = [],
+  conversationStudents = [],
+  studentLessonsPerWeek = null,
 }: {
   section: ModuleKey;
   role: WorkspaceRole;
@@ -458,23 +477,28 @@ export function ModulePage({
   icalStatus?: Row | null;
   icalBusyPeriods?: { start: string; end: string }[];
   publicCalendarId?: string;
+  paymentDetails?: Row[];
+  books?: Row[];
+  conversationStudents?: Row[];
+  studentLessonsPerWeek?: number | null;
 }) {
   return (
     <div className="module-page">
       <SectionHeader section={section} />
       {section === "students" && role === "tutor" && <StudentsModule records={records} />}
       {section === "calendar" && <CalendarModule role={role} records={records} students={students} availability={availability ?? []} blockedPeriods={blockedPeriods} icalBusyPeriods={icalBusyPeriods} googleEmbedUrl={publicCalendarId ? `https://calendar.google.com/calendar/embed?src=${encodeURIComponent(publicCalendarId)}` : ""} />}
-      {section === "lessons" && <LessonsModule role={role} records={records} attendanceRecords={attendanceRecords} aiReports={aiReports} />}
+      {section === "lessons" && <LessonsModule role={role} records={records} attendanceRecords={attendanceRecords} aiReports={aiReports} studentLessonsPerWeek={studentLessonsPerWeek} />}
       {section === "bookings" && <BookingsModule role={role} records={records} />}
-      {section === "homework" && <HomeworkModule role={role} records={records} students={students} />}
+      {section === "homework" && <HomeworkModule role={role} records={records} students={students} books={books} />}
       {section === "vocabulary" && <VocabularyModule role={role} records={records} students={students} />}
-      {section === "payments" && <PaymentsModule role={role} records={records} students={students} balances={paymentBalances} />}
+      {section === "payments" && <PaymentsModule paymentDetails={paymentDetails} role={role} records={records} students={students} balances={paymentBalances} />}
       {section === "library" && <LibraryModule role={role} records={records} students={students} />}
       {section === "reports" && <ReportsModule role={role} records={records} students={students} />}
-      {section === "messages" && <MessagesModule records={records} students={students} role={role} />}
+      {section === "messages" && <MessagesModule records={records} students={students} role={role} conversations={conversationStudents} />}
       {section === "notifications" && <NotificationsModule records={records} />}
       {section === "settings" && role === "tutor" && (
         <SettingsModule
+          paymentDetails={paymentDetails}
           settings={settings ?? null}
           availability={availability ?? []}
           googleConnection={googleConnection}
@@ -505,9 +529,9 @@ function StudentsModule({ records }: { records: Row[] }) {
               const status = value(student, "status");
               return (
                 <article className="record-card" key={value(student, "id")}>
-                  <span className="avatar">{value(student, "full_name").split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</span>
+                  <Link href={`/dashboard/students/${value(student, "id")}`} className="avatar">{value(student, "full_name").split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</Link>
                   <div className="record-main">
-                    <strong>{value(student, "full_name")}</strong>{value(student, "needs_setup") === "Да" && <span className="badge">{t("student.newStudent")}</span>}
+                    <Link href={`/dashboard/students/${value(student, "id")}`}><strong>{value(student, "full_name")}</strong></Link>{value(student, "needs_setup") === "Да" && <span className="badge">{t("student.newStudent")}</span>}
                     <small>{value(student, "email") || t("student.emailMissing")} · {value(student, "english_level")}</small>
                     <small>{t("student.code", { code: value(student, "student_code") })}</small>
                     <small>{value(student, "ai_enabled") === "Да" ? t("student.aiAllowed") : t("student.aiDisabled")}</small>
@@ -570,6 +594,7 @@ function StudentsModule({ records }: { records: Row[] }) {
                         learning_goals: value(student, "learning_goals"),
                         lesson_price: value(student, "lesson_price"),
                         lesson_minutes: value(student, "lesson_minutes") || "60",
+                        lessons_per_week: value(student, "lessons_per_week"),
                       }}
                       fields={[
                         { name: "full_name", label: "field.name", required: true },
@@ -578,6 +603,7 @@ function StudentsModule({ records }: { records: Row[] }) {
                         { name: "learning_goals", label: "field.learningGoals", type: "textarea" },
                         { name: "lesson_price", label: "field.lessonPrice", type: "number", min: 0, step: 0.01 },
                         { name: "lesson_minutes", label: "field.lessonMinutes", type: "number", min: 15, max: 240 },
+                        { name: "lessons_per_week", label: "student.lessonsPerWeek", type: "select", options: perWeekOptions },
                       ]}
                     />
                   </details>
@@ -723,20 +749,23 @@ function LessonsModule({
   records,
   attendanceRecords,
   aiReports,
+  studentLessonsPerWeek = null,
 }: {
   role: WorkspaceRole;
   records: Row[];
   attendanceRecords: Row[];
   aiReports: Row[];
+  studentLessonsPerWeek?: number | null;
 }) {
   const { t, date } = useLocalizedText();
   return (
     <>
-      {role === "student" && <AttendanceCalendar records={attendanceRecords} />}
+      {role === "student" && <AttendanceCalendar records={attendanceRecords} lessonsPerWeek={studentLessonsPerWeek} />}
       <section className="panel">
         <div className="panel-heading"><div><h2>{t(role === "tutor" ? "lesson.history" : "lesson.myLessons")}</h2><p>{t("lesson.attendanceHelp")}</p></div></div>
         {records.length ? <LessonRecords records={records} showAttendance={role === "tutor"} /> : <EmptyState title="lesson.empty" description="lesson.emptyHint" />}
         {role === "tutor" && records.length > 0 && (
+          <>
           <section className="ai-tool">
             <h3>{t("lesson.transcriptAssistant")}</h3>
             <p>{t("lesson.transcriptHelp")}</p>
@@ -759,6 +788,8 @@ function LessonsModule({
               ]}
             />
           </section>
+          <AiWordsTool records={records} />
+          </>
         )}
       </section>
       {role === "tutor" && aiReports.length > 0 && (
@@ -781,12 +812,115 @@ function LessonsModule({
   );
 }
 
+function AiWordsTool({ records }: { records: Row[] }) {
+  const { t } = useLocalizedText();
+  const [analysisId, setAnalysisId] = useState("");
+  const [words, setWords] = useState<{ term: string; translation: string; example: string; selected: boolean }[]>([]);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [done, setDone] = useState("");
+  const router = useRouter();
+
+  async function analyze() {
+    setBusy(true);
+    setError("");
+    setDone("");
+    try {
+      const data = new FormData();
+      data.set("lesson_id", analysisId);
+      data.set("transcript", text);
+      const result = await analyzeLessonTranscriptAction(data);
+      if (!result.ok) {
+        setError(result.error);
+        return;
+      }
+      const review = (result as unknown as { data?: { review?: string } }).data?.review ?? "";
+      const jsonMatch = review.match(/```json\s*([\s\S]*?)```/) ?? review.match(/\{[\s\S]*\}/);
+      if (!jsonMatch) {
+        setError(t("aiwords.noWordsInReport"));
+        router.refresh();
+        return;
+      }
+      const parsed = JSON.parse(jsonMatch[1] ?? jsonMatch[0]) as { vocabulary?: unknown };
+      const list = Array.isArray(parsed.vocabulary) ? parsed.vocabulary : [];
+      setWords(list.flatMap((item) => {
+        if (!item || typeof item !== "object") return [];
+        const candidate = item as Record<string, unknown>;
+        const term = typeof candidate.term === "string" ? candidate.term.trim() : "";
+        return term ? [{
+          term,
+          translation: typeof candidate.translation === "string" ? candidate.translation : "",
+          example: typeof candidate.example === "string" ? candidate.example : "",
+          selected: true,
+        }] : [];
+      }));
+      if (list.length === 0) {
+        setError(t("aiwords.noWordsInReport"));
+      }
+      router.refresh();
+    } catch {
+      setError(t("aiwords.failed"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function addSelected() {
+    const lesson = records.find((item) => value(item, "id") === analysisId);
+    const student = lesson?.students as { id?: string } | null | undefined;
+    if (!student?.id) {
+      setError(t("aiwords.noStudent"));
+      return;
+    }
+    setBusy(true);
+    const data = new FormData();
+    data.set("student_id", student.id);
+    data.set("words_json", JSON.stringify(words.filter((word) => word.selected)));
+    const added = await addSuggestedVocabularyAction(data);
+    setBusy(false);
+    setDone(added.ok ? (added.message ?? "") : "");
+    setError(added.ok ? "" : added.error);
+    if (added.ok) {
+      setWords([]);
+      router.refresh();
+    }
+  }
+
+  const selectedCount = words.filter((word) => word.selected).length;
+  return (
+    <section className="ai-tool">
+      <h3>{t("aiwords.title")}</h3>
+      <p>{t("aiwords.help")}</p>
+      <label className="field-label">{t("aiwords.lesson")}<select value={analysisId} onChange={(event) => setAnalysisId(event.target.value)}><option value="">{t("aiwords.choose")}</option>{records.map((lesson) => <option key={value(lesson, "id")} value={value(lesson, "id")}>{value(lesson, "topic") || t("common.englishLesson")}</option>)}</select></label>
+      <label className="field-label">{t("aiwords.transcript")}<textarea value={text} onChange={(event) => setText(event.target.value)} rows={4} /></label>
+      <button type="button" className="primary-button compact-button" disabled={busy || !analysisId || !text.trim()} onClick={analyze}>{busy ? t("form.saving") : t("aiwords.analyze")}</button>
+      {words.length > 0 && (
+        <div className="aiwords-list">
+          <p><strong>{t("aiwords.selected", { count: selectedCount })}</strong></p>
+          {words.map((word, index) => (
+            <div className="aiword-row" key={`${word.term}-${index}`}>
+              <input type="checkbox" checked={word.selected} onChange={(event) => setWords(words.map((item, itemIndex) => itemIndex === index ? { ...item, selected: event.target.checked } : item))} />
+              <input value={word.term} onChange={(event) => setWords(words.map((item, itemIndex) => itemIndex === index ? { ...item, term: event.target.value } : item))} aria-label={t("field.term")} />
+              <input value={word.translation} onChange={(event) => setWords(words.map((item, itemIndex) => itemIndex === index ? { ...item, translation: event.target.value } : item))} aria-label={t("field.translation")} />
+              <input value={word.example} onChange={(event) => setWords(words.map((item, itemIndex) => itemIndex === index ? { ...item, example: event.target.value } : item))} aria-label={t("field.example")} />
+            </div>
+          ))}
+          <button type="button" className="primary-button compact-button" disabled={busy || selectedCount === 0} onClick={addSelected}>{t("aiwords.addToVocabulary")}</button>
+        </div>
+      )}
+      {done && <p className="form-success">{done}</p>}
+      {error && <p className="form-error">{error}</p>}
+    </section>
+  );
+}
+
 function LessonRecords({ records, showAttendance }: { records: Row[]; showAttendance: boolean }) {
   const { t, date } = useLocalizedText();
   return (
     <div className="record-list">
       {records.map((lesson) => {
-        const student = lesson.students as { full_name?: string } | null;
+        const student = lesson.students as { id?: string; full_name?: string } | null;
         const attendanceItems = Array.isArray(lesson.attendance)
           ? lesson.attendance as { status?: string }[]
           : [];
@@ -796,7 +930,7 @@ function LessonRecords({ records, showAttendance }: { records: Row[]; showAttend
             <span className="lesson-indicator" />
             <div className="record-main">
               <strong>{value(lesson, "topic") || t("common.englishLesson")}</strong>
-              <small>{date(value(lesson, "starts_at"))} · {student?.full_name ?? t("lesson.myLesson")}</small>
+              <small>{date(value(lesson, "starts_at"))} · {showAttendance && student?.id ? <Link href={`/dashboard/students/${student.id}`}>{student.full_name}</Link> : (student?.full_name ?? t("lesson.myLesson"))}</small>
               {value(lesson, "meeting_url") && <a className="text-link" href={value(lesson, "meeting_url")} target="_blank" rel="noreferrer">{t("calendar.connect")}</a>}
             </div>
             <StatusTag text={attendance?.status ?? value(lesson, "status")} />
@@ -854,13 +988,13 @@ function BookingsModule({ role, records }: { role: WorkspaceRole; records: Row[]
       {records.length ? (
         <div className="record-list">
           {records.map((booking) => {
-            const student = booking.students as { full_name?: string } | null;
+            const student = booking.students as { id?: string; full_name?: string } | null;
             const isCancellation = value(booking, "record_type") === "cancellation";
             return (
               <article className="record-card" key={value(booking, "id")}>
                 <div className="record-main">
                   <strong>{isCancellation ? t("booking.cancellationRequest") : date(value(booking, "starts_at"))}</strong>
-                  <small>{role === "tutor" ? student?.full_name ?? t("common.student") : t("booking.lessonRequest")}</small>
+                  <small>{role === "tutor" ? (student?.id ? <Link href={`/dashboard/students/${student.id}`}>{student.full_name}</Link> : (student?.full_name ?? t("common.student"))) : t("booking.lessonRequest")}</small>
                   {value(booking, "student_message") && <small>{value(booking, "student_message")}</small>}
                   {value(booking, "reason") && <small>{t("booking.reason", { reason: value(booking, "reason") })}</small>}
                 </div>
@@ -889,10 +1023,12 @@ function HomeworkModule({
   role,
   records,
   students,
+  books = [],
 }: {
   role: WorkspaceRole;
   records: Row[];
   students: StudentOption[];
+  books?: Row[];
 }) {
   const { t, date } = useLocalizedText();
   return (
@@ -910,6 +1046,7 @@ function HomeworkModule({
                   <strong>{title}</strong>
                   <small>{role === "tutor" ? student?.full_name ?? t("common.student") : t("homework.due", { date: date(value(item, "due_at"), false) })}</small>
                   <p>{value(item, "instructions") || value(item, "answer_text")}</p>
+                  {(value(item, "book_title") || value(item, "page_ref")) && <small>{[value(item, "book_title"), value(item, "page_ref")].filter(Boolean).join(" · ")}</small>}
                   {value(item, "feedback") && <p className="feedback-note">{t("homework.tutorComment", { feedback: value(item, "feedback") })}</p>}
                 </div>
                 <StatusTag text={value(item, "status")} />
@@ -920,9 +1057,13 @@ function HomeworkModule({
                     hiddenFields={{ homework_id: value(item, "homework_id") || value(item, "id") }}
                     buttonLabel="homework.submit"
                     fields={[
-                      { name: "answer_text", label: "field.answer", type: "textarea", required: true },
+                      { name: "answer_text", label: "field.answer", type: "textarea" },
+                      { name: "homework_file", label: "field.file", type: "file", accept: "image/*,.pdf" },
                     ]}
                   />
+                )}
+                {role === "tutor" && value(item, "record_type") === "submission" && value(item, "status") === "submitted" && (
+                  <ActionButton label="homework.returnForRevision" action={returnHomeworkSubmissionAction} data={{ submission_id: value(item, "submission_id") || value(item, "id") }} secondary />
                 )}
                 {role === "tutor" && value(item, "record_type") === "submission" && value(item, "answer_text") && value(item, "status") === "submitted" && (
                   <DataForm
@@ -968,6 +1109,8 @@ function HomeworkModule({
           <DataForm action={createHomeworkAction} students={students} buttonLabel="homework.assign" fields={[
             { name: "student_id", label: "field.student", required: true },
             { name: "title", label: "field.assignmentTitle", required: true },
+            { name: "library_item_id", label: "field.book", type: "select", options: [{ value: "", label: "homework.noBook" }, ...books.map((book) => ({ value: value(book, "id"), label: value(book, "title") }))]},
+            { name: "page_ref", label: "field.pageRef" },
             { name: "instructions", label: "field.instructions", type: "textarea" },
             { name: "due_at", label: "field.dueDate", type: "datetime-local" },
           ]} />
@@ -977,7 +1120,7 @@ function HomeworkModule({
   );
 }
 
-function VocabularyModule({
+export function VocabularyModule({
   role,
   records,
   students,
@@ -987,70 +1130,124 @@ function VocabularyModule({
   students: StudentOption[];
 }) {
   const { t } = useLocalizedText();
+  const [search, setSearch] = useState("");
+  const query = search.trim().toLowerCase();
+  const filtered = records.filter((word) => !query || value(word, "term").toLowerCase().includes(query) || value(word, "translation").toLowerCase().includes(query));
+  const ownStudentId = role === "student" && records.length ? value(records[0], "student_id") : "";
+
+  function speak(term: string) {
+    try {
+      const utterance = new SpeechSynthesisUtterance(term);
+      utterance.lang = "en-US";
+      const voice = window.speechSynthesis.getVoices().find((item) => item.lang.toLowerCase().startsWith("en"));
+      if (voice) {
+        utterance.voice = voice;
+      }
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      // Speech synthesis is unavailable in this browser.
+    }
+  }
+
   return (
-    <div className="module-layout">
-      <section className="panel module-main">
-        <div className="panel-heading"><div><h2>{t(role === "tutor" ? "vocabulary.studentDictionaries" : "vocabulary.myWords")}</h2><p>{t("vocabulary.help")}</p></div></div>
-        {records.length ? <div className="vocabulary-grid">
-          {records.map((word) => {
-            const student = word.students as { full_name?: string } | null;
-            return (
-              <article className="vocabulary-card" key={value(word, "id")}>
-                <div className="vocabulary-card-top"><strong>{value(word, "term")}</strong><StatusTag text={value(word, "learned") === "Да" ? "learned" : "review"} /></div>
-                <p>{value(word, "translation")}{value(word, "transcription") && <span> · {value(word, "transcription")}</span>}</p>
-                {value(word, "example") && <blockquote>{value(word, "example")}</blockquote>}
-                <footer>{role === "tutor" ? student?.full_name ?? t("common.student") : value(word, "category") || t("vocabulary.personal")}
-                  {role === "student" && <ActionButton label={value(word, "learned") === "Да" ? "vocabulary.review" : "vocabulary.know"} action={toggleVocabularyAction} data={{ id: value(word, "id"), learned: value(word, "learned") !== "Да" ? "true" : "false" }} secondary />}
-                  <ActionButton label={value(word, "learned") === "Да" ? "vocabulary.review" : "vocabulary.know"} action={toggleVocabularyAction} data={{ id: value(word, "id"), learned: value(word, "learned") !== "Да" ? "true" : "false" }} secondary />
-                  <ActionButton label="common.delete" action={deleteVocabularyAction} data={{ id: value(word, "id") }} confirmMessage="common.deleteConfirm" secondary />
-                </footer>
-                {role === "tutor" && (
-                  <details className="private-note-editor">
-                    <summary>{t("vocabulary.edit")}</summary>
-                    <DataForm action={updateVocabularyAction} students={[]} hiddenFields={{ id: value(word, "id") }} buttonLabel="common.save" initialValues={{ term: value(word, "term"), translation: value(word, "translation"), transcription: value(word, "transcription"), example: value(word, "example"), category: value(word, "category") }} fields={[
-                      { name: "term", label: "field.term", required: true },
-                      { name: "translation", label: "field.translation" },
-                      { name: "transcription", label: "field.transcription" },
-                      { name: "example", label: "field.example", type: "textarea" },
-                      { name: "category", label: "field.category" },
-                    ]} />
+    <section className="panel">
+      <div className="panel-heading"><div><h2>{t(role === "tutor" ? "vocabulary.studentDictionaries" : "vocabulary.myWords")}</h2><p>{t("vocabulary.help")}</p></div></div>
+      <label className="field-label">{t("vocabulary.search")}<input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("vocabulary.searchPlaceholder")} /></label>
+      {role === "tutor" && (
+        <DataForm action={addVocabularyAction} students={students} buttonLabel="vocabulary.add" className="vocab-quick-add" fields={[
+          { name: "student_id", label: "field.student", required: true },
+          { name: "term", label: "field.term", required: true },
+          { name: "translation", label: "field.translation" },
+          { name: "example", label: "field.example", type: "textarea" },
+        ]} />
+      )}
+      {role === "student" && ownStudentId && (
+        <DataForm action={addVocabularyAction} students={[]} hiddenFields={{ student_id: ownStudentId }} buttonLabel="vocabulary.add" className="vocab-quick-add" fields={[
+          { name: "term", label: "field.term", required: true },
+          { name: "translation", label: "field.translation" },
+          { name: "example", label: "field.example", type: "textarea" },
+        ]} />
+      )}
+      {filtered.length ? <div className="vocab-list">
+        {filtered.map((word) => {
+          const student = word.students as { id?: string; full_name?: string } | null;
+          const learned = value(word, "learned") === "Да";
+          return (
+            <article className="vocab-row" key={value(word, "id")}>
+              <button type="button" className="speak-button" onClick={() => speak(value(word, "term"))} aria-label={t("vocabulary.listen")}>▶</button>
+              <div className="record-main">
+                <strong>{value(word, "term")}</strong>
+                <span>{value(word, "translation")}</span>
+                {value(word, "example") && (
+                  <details className="vocab-examples">
+                    <summary>{t("vocabulary.examples")}</summary>
+                    <blockquote>{value(word, "example")}</blockquote>
                   </details>
                 )}
-              </article>
-            );
-          })}
-        </div> : <EmptyState title="vocabulary.empty" description="vocabulary.emptyHint" />}
-      </section>
-      {role === "tutor" && (
-        <section className="panel module-aside">
-          <h2>{t("vocabulary.addExpression")}</h2>
-          <DataForm action={addVocabularyAction} students={students} buttonLabel="vocabulary.add" fields={[
-            { name: "student_id", label: "field.student", required: true },
-            { name: "term", label: "field.term", required: true },
-            { name: "translation", label: "field.translation" },
-            { name: "transcription", label: "field.transcription" },
-            { name: "example", label: "field.example", type: "textarea" },
-            { name: "category", label: "field.category" },
-          ]} />
-          <p className="module-help">{t("vocabulary.aiNote")}</p>
-        </section>
-      )}
-    </div>
+                <small>{role === "tutor" && student?.id ? <Link href={`/dashboard/students/${student.id}`}>{student.full_name}</Link> : role === "tutor" ? (student?.full_name ?? t("common.student")) : (value(word, "category") || t("vocabulary.personal"))}</small>
+              </div>
+              <StatusTag text={learned ? "learned" : "review"} />
+              <ActionButton label={learned ? "vocabulary.review" : "vocabulary.know"} action={toggleVocabularyAction} data={{ id: value(word, "id"), learned: learned ? "false" : "true" }} secondary />
+              <ActionButton label="common.delete" action={deleteVocabularyAction} data={{ id: value(word, "id") }} confirmMessage="common.deleteConfirm" secondary />
+              {role === "tutor" && (
+                <details className="private-note-editor">
+                  <summary>{t("vocabulary.edit")}</summary>
+                  <DataForm action={updateVocabularyAction} students={[]} hiddenFields={{ id: value(word, "id") }} buttonLabel="common.save" initialValues={{ term: value(word, "term"), translation: value(word, "translation"), example: value(word, "example"), category: value(word, "category") }} fields={[
+                    { name: "term", label: "field.term", required: true },
+                    { name: "translation", label: "field.translation" },
+                    { name: "example", label: "field.example", type: "textarea" },
+                    { name: "category", label: "field.category" },
+                  ]} />
+                </details>
+              )}
+            </article>
+          );
+        })}
+      </div> : <EmptyState title="vocabulary.empty" description="vocabulary.emptyHint" />}
+      <p className="module-help">{t("vocabulary.aiNote")}</p>
+    </section>
   );
 }
 
-type PaymentBalance = { student_id: string; full_name: string; paid_lessons: number | null; used_lessons: number; remaining: number | null; currency: string };
+type PaymentBalance = { student_id: string; full_name: string; paid_lessons: number | null; used_lessons: number; remaining: number | null; currency: string; lesson_price?: number | null; paid_total?: number; money_remainder?: number };
+
+export function PaymentDetailsList({ details }: { details: Row[] }) {
+  const { t } = useLocalizedText();
+  if (!details.length) {
+    return null;
+  }
+  return (
+    <div className="payment-details-list">
+      <strong>{t("paymentDetails.title")}</strong>
+      {details.map((detail, index) => {
+        const item = detail as Record<string, string>;
+        return (
+          <div className="payment-detail" key={index}>
+            {item.label && <strong>{item.label}</strong>}
+            {item.recipient && <span>{t("paymentDetails.recipient")}: {item.recipient}</span>}
+            {item.bank && <span>{t("paymentDetails.bank")}: {item.bank}</span>}
+            {item.iban && <span>{t("paymentDetails.iban")}: {item.iban}</span>}
+            {item.instructions && <span>{item.instructions}</span>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 function PaymentsModule({
   role,
   records,
   students,
   balances = [],
+  paymentDetails = [],
 }: {
   role: WorkspaceRole;
   records: Row[];
   students: StudentOption[];
   balances?: PaymentBalance[];
+  paymentDetails?: Row[];
 }) {
   const { locale, t, date } = useLocalizedText();
   return (
@@ -1062,7 +1259,7 @@ function PaymentsModule({
             <strong>{t("payments.balanceTitle")}</strong>
             {balances.map((balance) => (
               <span key={balance.student_id}>
-                {balance.full_name || t("common.student")} · {t("payments.paidLessons")}: {balance.paid_lessons ?? "—"} · {t("payments.usedLessons")}: {balance.used_lessons} · {t("payments.remainingLessons")}: <b>{balance.remaining ?? "—"}</b>
+                {role === "tutor" ? <Link href={`/dashboard/students/${balance.student_id}`}>{balance.full_name || t("common.student")}</Link> : (balance.full_name || t("common.student"))} · {t("payments.pricePerLesson")}: {balance.lesson_price != null ? formatCurrency(locale, balance.lesson_price, balance.currency) : "—"} · {t("payments.paidLessons")}: {balance.paid_lessons ?? "—"} · {t("payments.usedLessons")}: {balance.used_lessons} · {t("payments.remainingLessons")}: <b>{balance.remaining ?? "—"}</b> · {t("payments.totalPaid")}: {formatCurrency(locale, balance.paid_total ?? 0, balance.currency)}{(balance.money_remainder ?? 0) > 0 ? ` · ${t("payments.moneyRemainder")}: ${formatCurrency(locale, balance.money_remainder ?? 0, balance.currency)}` : ""}
                 {role === "tutor" && <ActionButton label="payments.remind" action={sendPaymentReminderAction} data={{ student_id: balance.student_id }} secondary />}
               </span>
             ))}
@@ -1080,6 +1277,9 @@ function PaymentsModule({
                   <small>{role === "tutor" ? student?.full_name ?? t("common.student") : date(value(payment, "created_at"), false)} · {value(payment, "description")}</small>
                 </div>
                 <StatusTag text={value(payment, "status")} />
+                {role === "tutor" && value(payment, "record_type") === "payment" && (
+                  <ActionButton label="common.delete" action={deletePaymentAction} data={{ id: value(payment, "id") }} confirmMessage="common.deleteConfirm" secondary />
+                )}
                 {role === "tutor" && value(payment, "status") === "pending" && payment.record_type === "confirmation" && (
                   <div className="button-row">
                     <ActionButton label="common.confirm" action={reviewPaymentConfirmationAction} data={{ id: value(payment, "id"), decision: "confirmed" }} />
@@ -1106,6 +1306,7 @@ function PaymentsModule({
             { name: "details", label: "field.details", type: "textarea" },
           ]} />
         )}
+        <PaymentDetailsList details={paymentDetails} />
       </section>
     </div>
   );
@@ -1245,33 +1446,119 @@ function MessagesModule({
   records,
   students,
   role,
+  conversations = [],
 }: {
   records: Row[];
   students: StudentOption[];
   role: WorkspaceRole;
+  conversations?: Row[];
 }) {
-  const { t, date } = useLocalizedText();
+  const { t, date, locale } = useLocalizedText();
+  const router = useRouter();
+  const [selected, setSelected] = useState("");
+
+  useEffect(() => {
+    const timer = setInterval(() => router.refresh(), 25000);
+    return () => clearInterval(timer);
+  }, [router]);
+
+  const currentUserId = records.length ? value(records[0], "current_user_id") : "";
+  type Party = { authId: string; studentId: string; name: string };
+  const parties: Party[] = [];
+  if (role === "tutor") {
+    for (const student of conversations) {
+      const authId = value(student, "auth_user_id");
+      if (authId) {
+        parties.push({ authId, studentId: value(student, "id"), name: value(student, "full_name") || t("common.student") });
+      }
+    }
+    for (const message of records) {
+      const other = value(message, "sender_id") === currentUserId ? value(message, "recipient_id") : value(message, "sender_id");
+      if (other && !parties.some((party) => party.authId === other)) {
+        parties.push({ authId: other, studentId: "", name: t("messages.participant") });
+      }
+    }
+  } else {
+    const other = records.map((message) => value(message, "sender_id") === currentUserId ? value(message, "recipient_id") : value(message, "sender_id")).find(Boolean);
+    if (other) {
+      parties.push({ authId: other, studentId: "", name: t("messages.tutor") });
+    }
+  }
+
+  const active = parties.find((party) => party.authId === selected) ?? parties[0];
+  const thread = active
+    ? records.filter((message) => (value(message, "sender_id") === active.authId && value(message, "recipient_id") === currentUserId) || (value(message, "sender_id") === currentUserId && value(message, "recipient_id") === active.authId))
+    : [];
+  const unreadFor = (party: Party) => records.filter((message) => value(message, "sender_id") === party.authId && value(message, "recipient_id") === currentUserId && !value(message, "read_at")).length;
+  const activeUnread = active ? unreadFor(active) : 0;
+
+  if (!parties.length) {
+    return <EmptyState title="messages.empty" description="messages.emptyHint" />;
+  }
+
+  let lastDay = "";
   return (
-    <div className="module-layout">
-      <section className="panel module-main">
+    <div className="module-layout chat-layout">
+      <section className="panel">
         <div className="panel-heading"><div><h2>{t("module.messages.title")}</h2><p>{t("messages.private")}</p></div></div>
-        {records.length ? <div className="record-list">
-          {records.map((message) => (
-            <article className="message-card" key={value(message, "id")}>
-              <div><strong>{value(message, "subject") || t("messages.noSubject")}</strong><small>{date(value(message, "created_at"))} · {t(value(message, "sender_id") === value(message, "current_user_id") ? "messages.you" : "messages.participant")}</small></div>
-              <p>{value(message, "body")}</p>
-            </article>
-          ))}
-        </div> : <EmptyState title="messages.empty" description="messages.emptyHint" />}
+        <div className="chat-dialog-list">
+          {parties.map((party) => {
+            const partyThread = records.filter((message) => (value(message, "sender_id") === party.authId && value(message, "recipient_id") === currentUserId) || (value(message, "sender_id") === currentUserId && value(message, "recipient_id") === party.authId));
+            const last = partyThread[partyThread.length - 1];
+            const unread = unreadFor(party);
+            return (
+              <button type="button" key={party.authId} className={`chat-dialog-item${active?.authId === party.authId ? " is-active" : ""}`} onClick={() => setSelected(party.authId)}>
+                <span className="avatar small">{party.name.split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</span>
+                <span className="chat-dialog-main">
+                  <strong>{party.name}{role === "tutor" && party.studentId ? <> · <Link href={`/dashboard/students/${party.studentId}`} onClick={(event) => event.stopPropagation()}>{t("student.openProfile")}</Link></> : null}</strong>
+                  <small>{last ? value(last, "body").slice(0, 80) : t("messages.noMessagesYet")}</small>
+                </span>
+                <span className="chat-dialog-meta">
+                  {last && <small>{date(value(last, "created_at"))}</small>}
+                  {unread > 0 && <span className="unread-badge">{unread}</span>}
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </section>
-      <section className="panel module-aside">
-        <h2>{t("messages.new")}</h2>
-        <DataForm action={sendMessageAction} students={students} buttonLabel="common.send" fields={[
-          ...(role === "tutor" ? [{ name: "student_id", label: "field.student", required: true } as Field] : []),
-          { name: "subject", label: "field.subject" },
-          { name: "body", label: "field.message", type: "textarea", required: true },
-        ]} />
-        <p className="module-help">{t("messages.internalOnly")}</p>
+      <section className="panel chat-panel module-main">
+        <div className="panel-heading"><div><h2>{active?.name}</h2><p>{t("messages.private")}</p></div></div>
+        {activeUnread > 0 && <ActionButton label="messages.markRead" action={markConversationReadAction} data={{ other_id: active?.authId ?? "" }} secondary />}
+        <div className="chat-thread">
+          {thread.length ? thread.map((message) => {
+            const day = value(message, "created_at").slice(0, 10);
+            const showDay = day !== lastDay;
+            lastDay = day;
+            const own = value(message, "sender_id") === currentUserId;
+            return (
+              <div key={value(message, "id")}>
+                {showDay && <div className="chat-date-separator">{formatLocaleDate(locale, new Date(`${day}T12:00:00`), { dateStyle: "medium" })}</div>}
+                <article className={`chat-bubble${own ? " own" : " other"}`}>
+                  <small className="chat-author">{own ? t("messages.you") : active?.name} · {date(value(message, "created_at"))}{value(message, "read_at") && own ? ` · ${t("messages.read")}` : ""}</small>
+                  {value(message, "subject") && <strong>{value(message, "subject")}</strong>}
+                  <p>{value(message, "body")}</p>
+                </article>
+              </div>
+            );
+          }) : <p className="module-help">{t("messages.noMessagesYet")}</p>}
+        </div>
+        {role === "tutor" && active && !active.studentId ? (
+          <p className="module-help">{t("messages.internalOnly")}</p>
+        ) : (
+          <DataForm
+            key={active?.authId ?? "none"}
+            action={sendMessageAction}
+            students={students}
+            hiddenFields={role === "tutor" ? { student_id: active?.studentId ?? "" } : { other_id: active?.authId ?? "" }}
+            buttonLabel="common.send"
+            className="chat-send-form"
+            fields={[
+              { name: "subject", label: "field.subject" },
+              { name: "body", label: "field.message", type: "textarea", required: true },
+            ]}
+          />
+        )}
       </section>
     </div>
   );
@@ -1328,6 +1615,7 @@ function notificationText(locale: ReturnType<typeof useI18n>["locale"], row: Row
 }
 
 function SettingsModule({
+  paymentDetails = [],
   settings,
   availability,
   googleConnection,
@@ -1336,6 +1624,7 @@ function SettingsModule({
   icalStatus = null,
   publicCalendarId = "",
 }: {
+  paymentDetails?: Row[];
   settings: Row | null;
   availability: Row[];
   googleConnection: GoogleCalendarConnection | null;
@@ -1418,6 +1707,30 @@ function SettingsModule({
           <DataForm action={disconnectIcalAction} students={[]} buttonLabel="ical.disconnect" fields={[]} />
         </div>
       </section>
+      <section className="panel">
+        <h2>{t("paymentDetails.title")}</h2>
+        <p className="module-help">{t("paymentDetails.help")}</p>
+        <PaymentDetailsList details={paymentDetails} />
+        {paymentDetails.map((detail, index) => (
+          <ActionButton key={index} label="common.delete" action={deletePaymentDetailAction} data={{ detail_id: String(index) }} confirmMessage="common.deleteConfirm" secondary />
+        ))}
+        <DataForm action={savePaymentDetailsAction} students={[]} buttonLabel="paymentDetails.add" fields={[
+          { name: "label", label: "paymentDetails.label", required: true },
+          { name: "recipient", label: "paymentDetails.recipient" },
+          { name: "bank", label: "paymentDetails.bank" },
+          { name: "iban", label: "paymentDetails.iban" },
+          { name: "instructions", label: "paymentDetails.instructions", type: "textarea" },
+        ]} />
+      </section>
+      <section className="panel">
+        <h2>{t("preply.title")}</h2>
+        <p>{t("preply.help")}</p>
+        <p><strong>{value(settings ?? {}, "preply_status") === "connected" ? t("preply.statusConnected") : value(settings ?? {}, "preply_status") ? t("preply.statusError") : t("preply.statusNone")}</strong>{value(settings ?? {}, "preply_last_synced_at") ? ` · ${t("ical.lastSynced")}: ${date(value(settings ?? {}, "preply_last_synced_at"))}` : ""}</p>
+        <DataForm action={connectPreplyAction} students={[]} buttonLabel="preply.connect" fields={[
+          { name: "preply_url", label: "preply.url", required: true, placeholder: "https://...ics" },
+        ]} />
+        <DataForm action={disconnectPreplyAction} students={[]} buttonLabel="preply.disconnect" fields={[]} />
+      </section>
       <GoogleCalendarSettings connection={googleConnection} initialNotice={googleStatus} />
       <section className="panel settings-integration">
         <h2>{t("settings.integrations")}</h2>
@@ -1435,7 +1748,7 @@ function EmptyState({ title, description }: { title: string; description: string
   return <div className="empty-state"><strong>{localizedTitle}</strong><p>{localizedDescription}</p></div>;
 }
 
-function AttendanceCalendar({ records }: { records: Row[] }) {
+export function AttendanceCalendar({ records, lessonsPerWeek = null }: { records: Row[]; lessonsPerWeek?: number | null }) {
   const { locale, t } = useLocalizedText();
   const statuses = new Map<string, string>();
   for (const record of records) {
@@ -1453,6 +1766,16 @@ function AttendanceCalendar({ records }: { records: Row[] }) {
     const key = date.toISOString().slice(0, 10);
     return { key, date, status: statuses.get(key) };
   });
+  const weekStart = new Date(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()));
+  weekStart.setUTCDate(weekStart.getUTCDate() - ((weekStart.getUTCDay() + 6) % 7));
+  const weekEnd = new Date(weekStart);
+  weekEnd.setUTCDate(weekEnd.getUTCDate() + 7);
+  const attendedThisWeek = records.filter((record) => {
+    if (value(record, "status") !== "attended") return false;
+    const lesson = record.lessons as { starts_at?: string } | null;
+    const stamp = new Date(lesson?.starts_at ?? value(record, "marked_at"));
+    return stamp >= weekStart && stamp < weekEnd;
+  }).length;
   const attendedCount = records.filter((record) => value(record, "status") === "attended").length;
   const missedCount = records.filter((record) => ["missed", "absent"].includes(value(record, "status"))).length;
 
@@ -1460,12 +1783,12 @@ function AttendanceCalendar({ records }: { records: Row[] }) {
     <section className="panel attendance-panel">
       <div className="panel-heading">
         <div><h2>{t("field.attendance")}</h2><p>{t("lesson.attendanceCalendar")}</p></div>
-        <div className="attendance-totals"><span>{formatNumber(locale, attendedCount)} {t("lesson.attendedCount")}</span><span>{formatNumber(locale, missedCount)} {t("lesson.missedCount")}</span></div>
+        <div className="attendance-totals"><span>{formatNumber(locale, attendedCount)} {t("lesson.attendedCount")}</span><span>{formatNumber(locale, missedCount)} {t("lesson.missedCount")}</span>{lessonsPerWeek ? <span>{t("attendance.weekProgress", { done: attendedThisWeek, total: lessonsPerWeek })}</span> : null}</div>
       </div>
       <div className="attendance-grid" role="img" aria-label={t("lesson.attendanceCalendar")}>
         {dates.map(({ key, date, status }) => (
           <span
-            className={`attendance-square${status ? ` ${status}` : ""}`}
+            className={`attendance-square${status ? ` ${status}` : ""}${!status && date > today ? " future" : ""}`}
             title={`${formatLocaleDate(locale, date, { dateStyle: "medium" })}: ${translateStatus(locale, status ?? "")}`}
             key={key}
           />
