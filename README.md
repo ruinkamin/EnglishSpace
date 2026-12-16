@@ -117,4 +117,4 @@ Never commit GOOGLE_CLIENT_SECRET or the encryption key to GitHub or client code
 
 ## Automatic Google Calendar sync
 
-`vercel.json` schedules `/api/cron/google-calendar` every 15 minutes. Add `CRON_SECRET` (any long random string) to Vercel Production and Preview; Vercel sends it automatically as the `Authorization: Bearer` header. The job pulls Google changes first (never overwriting a lesson edited locally since the last sync), then pushes lessons, and records failures in the connection status.
+`vercel.json` schedules `/api/cron/google-calendar` once a day (the Hobby plan allows no more frequent cron); tutor dashboard pages also refresh in the background at most every 10 minutes. Add `CRON_SECRET` (any long random string) to Vercel Production and Preview; Vercel sends it automatically as the `Authorization: Bearer` header. The job pulls Google changes first (never overwriting a lesson edited locally since the last sync), then pushes lessons, and records failures in the connection status.
