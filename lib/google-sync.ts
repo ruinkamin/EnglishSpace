@@ -35,7 +35,12 @@ type LessonRow = {
 
 const DAY = 24 * 60 * 60 * 1000;
 
-async function loadLessons(owner: SyncOwner, status: string, fromIso?: string) {
+async function loadLessons(
+  owner: SyncOwner,
+  status: string,
+  fromIso?: string,
+  changedSinceIso?: string,
+) {
   const rows: LessonRow[] = [];
   for (let offset = 0; ; offset += 200) {
     let query = owner.supabase.from("lessons")
@@ -47,6 +52,9 @@ async function loadLessons(owner: SyncOwner, status: string, fromIso?: string) {
     query = status === "cancelled"
       ? query.not("google_event_id", "is", null)
       : query.gte("starts_at", fromIso ?? new Date(Date.now() - 30 * DAY).toISOString());
+    if (changedSinceIso) {
+      query = query.or(`google_event_id.is.null,updated_at.gte.${changedSinceIso}`);
+    }
     const result = await query;
     if (result.error) {
       throw result.error;
@@ -145,8 +153,13 @@ export async function runGoogleCalendarSync(
       if (!connection.selected_calendar_can_write) {
         return summary;
       }
+      // Only lessons created, changed or unlinked since the last run are pushed,
+      // so a scheduled run makes a handful of Google calls instead of one per lesson.
+      const changedSince = connection.last_synced_at
+        ? new Date(new Date(connection.last_synced_at).getTime() - 60_000).toISOString()
+        : undefined;
       const [activeLessons, cancelledLessons] = await Promise.all([
-        loadLessons(owner, "confirmed", new Date(Date.now() - 7 * DAY).toISOString()),
+        loadLessons(owner, "confirmed", new Date(Date.now() - 7 * DAY).toISOString(), changedSince),
         loadLessons(owner, "cancelled"),
       ]);
       for (const lesson of activeLessons) {
