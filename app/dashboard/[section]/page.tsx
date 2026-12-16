@@ -1,9 +1,11 @@
+import { after } from "next/server";
 import { notFound, redirect } from "next/navigation";
 import { ModulePage, type ModuleKey } from "@/components/module-page";
 import { getGoogleCalendarConnection } from "@/lib/google-calendar";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { normalizeCurrency } from "@/lib/currency";
 import { getIcalBusyPeriods, getIcalConnection } from "@/lib/ical";
+import { syncGoogleQuietly } from "@/lib/google-sync";
 
 const sections = new Set<ModuleKey>([
   "students",
@@ -58,6 +60,10 @@ export default async function DashboardSectionPage({
 
   const { supabase, workspaceId, role, user } = current;
   const tutor = role === "tutor";
+  if (tutor) {
+    // Background Google refresh, at most once per 10 minutes (see lib/google-sync).
+    after(() => syncGoogleQuietly(current));
+  }
   let students: DataRow[] = [];
   let studentId: string | null = null;
   if (tutor) {

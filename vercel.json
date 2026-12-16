@@ -1,9 +1,6 @@
 {
   "framework": "nextjs",
   "crons": [
-    {
-      "path": "/api/cron/google-calendar",
-      "schedule": "*/15 * * * *"
-    }
+    { "path": "/api/cron/google-calendar", "schedule": "0 3 * * *" }
   ]
 }
