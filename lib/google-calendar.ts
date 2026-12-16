@@ -218,6 +218,19 @@ async function updateSyncState(
   message: string,
   synced = false,
 ) {
+  // The scheduled job has no user session, so state is written through the
+  // service-role function; the authenticated function stays as the fallback
+  // until migration 202612150012 is applied.
+  const server = await createSupabaseAdminClient().rpc("server_update_google_sync_state", {
+    target_workspace: owner.workspaceId,
+    target_tutor: owner.user.id,
+    target_status: status,
+    target_error: message,
+    mark_synced: synced,
+  });
+  if (!server.error) {
+    return;
+  }
   const { error } = await owner.supabase.rpc("update_google_calendar_sync_state", {
     target_workspace: owner.workspaceId,
     target_status: status,

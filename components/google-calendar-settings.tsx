@@ -56,6 +56,11 @@ export function GoogleCalendarSettings({
         count: Number(notice.data?.count ?? 0),
       });
     }
+    if (status === "sync_conflicts") {
+      return t("settings.google.notice.sync_conflicts", {
+        conflicts: Number(notice.data?.conflicts ?? 0),
+      });
+    }
     if (status === "link_complete") {
       return t("settings.google.notice.link_complete", {
         count: Number(notice.data?.count ?? 0),
@@ -117,6 +122,7 @@ export function GoogleCalendarSettings({
             <span className="google-account-label">{t("settings.google.account")}</span>
             <strong>{connection.account_email}</strong>
           </div>
+          <p className="module-help google-auto-sync">{t("settings.google.autoSync")}</p>
           <form className="module-form google-calendar-form" onSubmit={saveCalendar}>
             <label className="module-field">
               {t("settings.google.calendar")}

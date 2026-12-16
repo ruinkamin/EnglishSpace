@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import { redirect } from "next/navigation";
 import {
   StudentOverview,
@@ -6,6 +7,7 @@ import {
 } from "@/components/dashboard-overview";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { normalizeCurrency } from "@/lib/currency";
+import { syncGoogleQuietly } from "@/lib/google-sync";
 
 export default async function DashboardPage() {
   const context = await getWorkspaceContext();
@@ -16,6 +18,8 @@ export default async function DashboardPage() {
   const now = new Date().toISOString();
 
   if (role === "tutor") {
+    // Keeps Google in step after the page is sent; throttled to once per 10 minutes.
+    after(() => syncGoogleQuietly(context));
     const nowDate = new Date();
     const dayStart = new Date(nowDate); dayStart.setHours(0, 0, 0, 0);
     const dayEnd = new Date(dayStart); dayEnd.setDate(dayEnd.getDate() + 1);
