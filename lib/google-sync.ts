@@ -207,8 +207,7 @@ export async function syncGoogleQuietly(
     const connection = await getGoogleCalendarConnection(owner);
     if (
       !connection ||
-      connection.connection_status === "reauthorization_required" ||
-      !connection.selected_calendar_can_write
+      connection.connection_status === "reauthorization_required"
     ) {
       return;
     }
