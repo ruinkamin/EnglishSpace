@@ -40,6 +40,7 @@ async function loadLessons(
   status: string,
   fromIso?: string,
   changedSinceIso?: string,
+  onlyLinked = false,
 ) {
   const rows: LessonRow[] = [];
   for (let offset = 0; ; offset += 200) {
@@ -52,6 +53,9 @@ async function loadLessons(
     query = status === "cancelled"
       ? query.not("google_event_id", "is", null)
       : query.gte("starts_at", fromIso ?? new Date(Date.now() - 30 * DAY).toISOString());
+    if (onlyLinked) {
+      query = query.not("google_event_id", "is", null);
+    }
     if (changedSinceIso) {
       query = query.or(`google_event_id.is.null,updated_at.gte.${changedSinceIso}`);
     }
@@ -160,7 +164,7 @@ export async function runGoogleCalendarSync(
         : undefined;
       const [activeLessons, cancelledLessons] = await Promise.all([
         loadLessons(owner, "confirmed", new Date(Date.now() - 7 * DAY).toISOString(), changedSince),
-        loadLessons(owner, "cancelled"),
+        loadLessons(owner, "cancelled", undefined, undefined, true),
       ]);
       for (const lesson of activeLessons) {
         const result = await syncGoogleLessonEvent(owner, {
@@ -177,6 +181,9 @@ export async function runGoogleCalendarSync(
         }
       }
       for (const lesson of cancelledLessons) {
+        if (!lesson.google_event_id) {
+          continue;
+        }
         await deleteGoogleLessonEvent(owner, lesson.google_event_id, lesson.google_calendar_id);
         await setGoogleLessonEvent(owner, lesson.id, null, null);
         summary.pushed += 1;
