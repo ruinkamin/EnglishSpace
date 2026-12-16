@@ -155,15 +155,14 @@ export function TutorOverview({
                     <button type="button" className="ghost-button compact-button" onClick={() => setPreviousFor(lesson)}>
                       {t("dashboard.previousLesson")}
                     </button>
+                    <Link className="primary-button compact-button" href={`/dashboard/lessons/${lesson.id}`}>
+                      {t("lesson.workspace")}
+                    </Link>
                     {lesson.meeting_url ? (
-                      <a className="primary-button compact-button" href={lesson.meeting_url} target="_blank" rel="noreferrer">
+                      <a className="ghost-button compact-button" href={lesson.meeting_url} target="_blank" rel="noreferrer">
                         {t("dashboard.joinMeet")}
                       </a>
-                    ) : (
-                      <Link className="secondary-button compact-button" href={lesson.student_id ? `/dashboard/students/${lesson.student_id}` : "/dashboard/students"}>
-                        {t("student.panelTitle")}
-                      </Link>
-                    )}
+                    ) : null}
                   </span>
                 </article>
               ))}

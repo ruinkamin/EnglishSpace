@@ -302,7 +302,7 @@ export default async function StudentProfilePage({
                     <strong>{text(lesson.topic) || "—"}</strong>
                     <span>{text(lesson.starts_at)} · {text(lesson.status)}</span>
                   </div>
-                  {lesson.meeting_url ? <a href={text(lesson.meeting_url)} target="_blank" rel="noreferrer">link</a> : null}
+                  <Link className="text-link" href={`/dashboard/lessons/${lesson.id}`}>{t("lesson.workspace")}</Link>
                 </article>
               ))}
             </div>

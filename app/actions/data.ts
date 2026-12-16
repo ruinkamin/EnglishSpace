@@ -1184,6 +1184,37 @@ export async function createPrivateNoteAction(data: FormData): Promise<ActionRes
   });
 }
 
+export async function saveLessonNoteAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const lessonId = text(data, "lesson_id", "Занятие", 80);
+    const body = text(data, "body", "Нотатка", 4000);
+    const { data: lesson, error: lessonError } = await current.supabase.from("lessons")
+      .select("id, student_id").eq("id", lessonId).eq("workspace_id", current.workspaceId).maybeSingle();
+    if (lessonError) {
+      throw lessonError;
+    }
+    if (!lesson) {
+      throw new Error("Занятие не найдено в вашем пространстве.");
+    }
+    const { error } = await current.supabase.from("lesson_private_notes").insert({
+      workspace_id: current.workspaceId,
+      lesson_id: lessonId,
+      author_id: current.user.id,
+      body,
+    });
+    if (error) {
+      throw error;
+    }
+    revalidatePath(`/dashboard/lessons/${lessonId}`);
+    if (lesson.student_id) {
+      revalidatePath(`/dashboard/students/${lesson.student_id}`);
+    }
+    return { ok: true, message: "Нотатка збережена. Її бачить лише викладач." };
+  });
+}
+
 export async function markNotificationReadAction(notificationId: string): Promise<ActionResult> {
   return run(async () => {
     const current = await context();

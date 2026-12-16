@@ -750,6 +750,13 @@ const messages = {
   "student.setMainBook": ["Set as main book", "Зробити основною книгою", "Сделать основной книгой", "Als Hauptbuch festlegen", "Ustaw jako główną książkę", "Establecer como libro principal"],
   "student.noBooks": ["No books assigned yet.", "Книг ще не призначено.", "Книги ещё не назначены.", "Noch keine Bücher zugewiesen.", "Nie przypisano jeszcze książek.", "Aún no hay libros asignados."],
   "student.noLessons": ["No lessons yet.", "Занять ще немає.", "Занятий ещё нет.", "Noch keine Stunden.", "Brak lekcji.", "Aún no hay lecciones."],
+  "common.none": ["Nothing yet", "Поки нічого", "Пока ничего", "Noch nichts", "Jeszcze nic", "Nada aún"],
+  "student.codeLabel": ["Student code", "Код учня", "Код ученика", "Lernenden-Code", "Kod ucznia", "Código de estudiante"],
+  "homework.newAssignment": ["New assignment", "Нове завдання", "Новое задание", "Neue Aufgabe", "Nowe zadanie", "Nueva tarea"],
+  "lesson.workspace": ["Lesson workspace", "Робоче місце уроку", "Рабочее место занятия", "Unterrichtsarbeitsbereich", "Obszar lekcji", "Espacio de la clase"],
+  "lesson.workspaceHelp": ["Meet, notes, attendance, homework and words for this lesson in one place.", "Meet, нотатки, відвідуваність, домашнє завдання й слова для цього уроку в одному місці.", "Meet, заметки, посещаемость, домашнее задание и слова для этого занятия в одном месте.", "Meet, Notizen, Anwesenheit, Hausaufgaben und Wörter für diese Stunde an einem Ort.", "Meet, notatki, obecność, praca domowa i słowa dla tej lekcji w jednym miejscu.", "Meet, notas, asistencia, tarea y palabras de esta clase en un solo lugar."],
+
+
   "student.nextLesson": ["Next lesson", "Наступне заняття", "Следующее занятие", "Nächste Stunde", "Następna lekcja", "Próxima lección"],
   "student.lastLesson": ["Last lesson", "Останнє заняття", "Последнее занятие", "Letzte Stunde", "Ostatnia lekcja", "Última lección"],
   "student.lastHomework": ["Latest homework", "Останнє домашнє завдання", "Последнее домашнее задание", "Letzte Hausaufgabe", "Ostatnia praca domowa", "Última tarea"],
