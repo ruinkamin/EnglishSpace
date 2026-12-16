@@ -38,10 +38,13 @@ export default async function DashboardSectionPage({
   searchParams: Promise<{ calendar?: string }>;
 }) {
   const [{ section: rawSection }, { calendar }] = await Promise.all([params, searchParams]);
-  if (!sections.has(rawSection as ModuleKey)) {
+  // /dashboard/finances is the single financial workspace: it renders the
+  // payments/balances module under the new navigation label.
+  const sectionAliases: Record<string, ModuleKey> = { finances: "payments" };
+  const section = sectionAliases[rawSection] ?? (rawSection as ModuleKey);
+  if (!sections.has(section)) {
     notFound();
   }
-  const section = rawSection as ModuleKey;
   const current = await getWorkspaceContext();
   if (!current) {
     redirect("/login");
@@ -166,6 +169,29 @@ export default async function DashboardSectionPage({
       ...student,
       private_notes: notesByStudent.get(student.id as string) ?? [],
     }));
+
+    {
+      // Nearest upcoming lesson per student, for the students list.
+      const upcoming = await supabase.from("lessons")
+        .select("student_id, starts_at, ends_at")
+        .eq("workspace_id", workspaceId)
+        .in("status", ["confirmed", "pending"])
+        .gte("starts_at", new Date().toISOString())
+        .order("starts_at", { ascending: true });
+      if (upcoming.error) {
+        console.error("students next lesson load", upcoming.error.message);
+      } else {
+        const nextByStudent = new Map<string, string>();
+        for (const lesson of upcoming.data ?? []) {
+          const sid = String(lesson.student_id ?? "");
+          if (sid && !nextByStudent.has(sid)) nextByStudent.set(sid, String(lesson.starts_at));
+        }
+        records = records.map((student) => ({
+          ...student,
+          next_lesson_at: nextByStudent.get(String(student.id)) ?? null,
+        }));
+      }
+    }
   }
 
   if (section === "calendar") {
@@ -621,6 +647,7 @@ export default async function DashboardSectionPage({
   return (
     <ModulePage
       section={section}
+      headingKey={rawSection === "finances" ? "finances" : section}
       role={role}
       records={records}
       students={students as { id: string; full_name: string; status?: string; lesson_price?: number | null }[]}

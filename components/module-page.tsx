@@ -106,7 +106,7 @@ type Field = {
 };
 type FormAction = (data: FormData) => Promise<ActionResult>;
 
-const headings: Record<ModuleKey, { title: string; eyebrow: string; description: string }> = {
+const headings: Record<string, { title: string; eyebrow: string; description: string }> = {
   students: { title: "module.students.title", eyebrow: "module.students.eyebrow", description: "module.students.description" },
   calendar: { title: "module.calendar.title", eyebrow: "module.calendar.eyebrow", description: "module.calendar.description" },
   lessons: { title: "module.lessons.title", eyebrow: "module.lessons.eyebrow", description: "module.lessons.description" },
@@ -121,6 +121,7 @@ const headings: Record<ModuleKey, { title: string; eyebrow: string; description:
   announcements: { title: "module.announcements.title", eyebrow: "module.announcements.eyebrow", description: "module.announcements.description" },
   settings: { title: "module.settings.title", eyebrow: "module.settings.eyebrow", description: "module.settings.description" },
   profile: { title: "module.profile.title", eyebrow: "module.profile.eyebrow", description: "module.profile.description" },
+  finances: { title: "finances.title", eyebrow: "finances.eyebrow", description: "finances.description" },
 };
 
 export const levelOptions: FieldOption[] = [
@@ -433,7 +434,7 @@ function StatusTag({ text }: { text: string }) {
   return <span className={`status-tag${isPositive ? " positive" : isMuted ? " muted" : ""}`}>{translateStatus(locale, text)}</span>;
 }
 
-function SectionHeader({ section }: { section: ModuleKey }) {
+function SectionHeader({ section }: { section: string }) {
   const { t } = useI18n();
   const heading = headings[section];
   return (
@@ -471,6 +472,7 @@ export function ModulePage({
   books = [],
   conversationStudents = [],
   studentLessonsPerWeek = null,
+  headingKey,
 }: {
   section: ModuleKey;
   role: WorkspaceRole;
@@ -495,11 +497,12 @@ export function ModulePage({
   books?: Row[];
   conversationStudents?: Row[];
   studentLessonsPerWeek?: number | null;
+  headingKey?: string;
 }) {
   return (
     <div className="module-page">
-      <SectionHeader section={section} />
-      {section === "students" && role === "tutor" && <StudentsModule records={records} />}
+      <SectionHeader section={headingKey ?? section} />
+      {section === "students" && role === "tutor" && <StudentsModule records={records} currency={normalizeCurrency(value(settings ?? {}, "currency"))} />}
       {section === "calendar" && <CalendarModule role={role} records={records} students={students} availability={availability ?? []} blockedPeriods={blockedPeriods} calendarBookings={calendarBookings} icalBusyPeriods={icalBusyPeriods} googleEmbedUrl={publicCalendarId ? `https://calendar.google.com/calendar/embed?src=${encodeURIComponent(publicCalendarId)}` : ""} />}
       {section === "lessons" && <LessonsModule role={role} records={records} attendanceRecords={attendanceRecords} aiReports={aiReports} studentLessonsPerWeek={studentLessonsPerWeek} />}
       {section === "bookings" && <BookingsModule role={role} records={records} />}
@@ -532,22 +535,55 @@ export function ModulePage({
 
 const currencyOptions: FieldOption[] = SUPPORTED_CURRENCIES.map((c) => ({ value: c.code, label: `${c.code} ${c.symbol}` }));
 
-function StudentsModule({ records }: { records: Row[] }) {
-  const { t, date } = useLocalizedText();
+function StudentsModule({ records, currency }: { records: Row[]; currency: string }) {
+  const { t, date, locale } = useLocalizedText();
+  const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "archived">("active");
+  const needle = query.trim().toLowerCase();
+  const filtered = records.filter((student) => {
+    const status = value(student, "status");
+    if (statusFilter !== "all" && status !== statusFilter) return false;
+    if (!needle) return true;
+    return [value(student, "full_name"), value(student, "email"), value(student, "student_code")]
+      .some((field) => field.toLowerCase().includes(needle));
+  });
   return (
     <div className="module-layout">
       <section className="panel module-main">
         <div className="panel-heading"><div><h2>{t("student.panelTitle")}</h2><p>{t("student.panelDescription")}</p></div></div>
-        {records.length ? (
+        <div className="list-toolbar">
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder={t("students.search")}
+            aria-label={t("students.search")}
+          />
+          <div className="segmented-control" role="group" aria-label={t("students.filterAll")}>
+            {(["active", "archived", "all"] as const).map((option) => (
+              <button
+                key={option}
+                type="button"
+                className={statusFilter === option ? "active" : ""}
+                aria-pressed={statusFilter === option}
+                onClick={() => setStatusFilter(option)}
+              >
+                {t(option === "active" ? "students.filterActive" : option === "archived" ? "students.filterArchived" : "students.filterAll")}
+              </button>
+            ))}
+          </div>
+        </div>
+        {filtered.length ? (
           <div className="record-list">
-            {records.map((student) => {
+            {filtered.map((student) => {
               const status = value(student, "status");
               return (
                 <article className="record-card" key={value(student, "id")}>
                   <Link href={`/dashboard/students/${value(student, "id")}`} className="avatar">{value(student, "full_name").split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase()}</Link>
                   <div className="record-main">
                     <Link href={`/dashboard/students/${value(student, "id")}`}><strong>{value(student, "full_name")}</strong></Link>{value(student, "needs_setup") === "Да" && <span className="badge">{t("student.newStudent")}</span>}
-                    <small>{value(student, "email") || t("student.emailMissing")} · {value(student, "english_level")}</small>
+                    <small>{value(student, "email") || t("student.emailMissing")} · {value(student, "english_level")}{value(student, "lesson_price") ? ` · ${formatCurrency(locale, Number(value(student, "lesson_price")), currency)}` : ""}</small>
+                    <small>{t("students.nextLesson")}: {value(student, "next_lesson_at") ? date(value(student, "next_lesson_at")) : "—"}</small>
                     <small>{t("student.code", { code: value(student, "student_code") })}</small>
                     <small>{value(student, "ai_enabled") === "Да" ? t("student.aiAllowed") : t("student.aiDisabled")}</small>
                   </div>
@@ -626,7 +662,7 @@ function StudentsModule({ records }: { records: Row[] }) {
               );
             })}
           </div>
-        ) : <EmptyState title="student.empty" description="student.emptyHint" />}
+        ) : <EmptyState title={needle ? "students.noMatch" : "student.empty"} description="student.emptyHint" />}
       </section>
       <section className="panel module-aside">
         <h2>{t("student.new")}</h2>

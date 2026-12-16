@@ -23,7 +23,7 @@ import { normalizeCurrency } from "@/lib/currency";
 import { cookies } from "next/headers";
 import { isLocale, translate, type Locale } from "@/lib/i18n/messages";
 
-const TABS = ["overview", "lessons", "attendance", "payments", "vocabulary", "books", "homework", "notes"] as const;
+const TABS = ["overview", "lessons", "attendance", "vocabulary", "homework", "books", "payments", "notes"] as const;
 type Tab = (typeof TABS)[number];
 
 
@@ -86,8 +86,8 @@ export default async function StudentProfilePage({
   const studentPriceRaw = student.lesson_price;
   const price = typeof studentPriceRaw === "number" && studentPriceRaw > 0 ? studentPriceRaw : workspacePrice;
 
-  const needsNote = await supabase.from("student_private_notes").select("note").eq("workspace_id", workspaceId).eq("student_id", id).order("created_at", { ascending: false }).limit(1).maybeSingle();
-  const privateNote = !needsNote.error ? text(needsNote.data?.note) : "";
+  const needsNote = await supabase.from("student_private_notes").select("body").eq("workspace_id", workspaceId).eq("student_id", id).order("created_at", { ascending: false }).limit(1).maybeSingle();
+  const privateNote = !needsNote.error ? text(needsNote.data?.body) : "";
 
   const paymentsResult = await supabase.from("payments")
     .select("id, amount, currency, status, description, created_at")
@@ -156,20 +156,25 @@ export default async function StudentProfilePage({
         <span className="avatar large">{initials}</span>
         <div className="record-main">
           <h1>{text(student.full_name)}</h1>
-          <span>{text(student.email)}</span>
-          <small>{text(student.status)}{student.needs_setup ? " · " : ""}</small>
-          {student.needs_setup ? <span className="badge">needs-setup</span> : null}
+          <span>{text(student.email) || text(student.student_code) || "—"}</span>
+          <div className="profile-chips">
+            <span className={`badge level-badge`}>{text(student.english_level) || "—"}</span>
+            <span className={`badge status-${text(student.status) || "active"}`}>{text(student.status) || "—"}</span>
+            {student.needs_setup ? <span className="badge status-pending">{t("student.needsSetup")}</span> : null}
+          </div>
+        </div>
+        <div className="profile-header-meta">
+          <div><small>{t("student.price")}</small><strong>{price > 0 ? `${price} ${currency}` : "—"}</strong></div>
+          <div><small>{t("student.duration")}</small><strong>{student.lesson_minutes ? `${text(student.lesson_minutes)} ${t("common.min")}` : "—"}</strong></div>
+          <div><small>{t("student.lessonsPerWeek")}</small><strong>{lessonsPerWeek ? String(lessonsPerWeek) : "—"}</strong></div>
+          <div><small>{t("payments.remainingLessons")}</small><strong>{remaining ?? "—"}</strong></div>
+          {meetingUrl ? (
+            <a className="primary-button compact-button" href={meetingUrl} target="_blank" rel="noreferrer">{t("dashboard.joinMeet")}</a>
+          ) : null}
         </div>
       </div>
       <nav className="profile-tabs">
-        {nav("overview", "student.tabOverview")}
-        {nav("lessons", "student.tabLessons")}
-        {nav("attendance", "student.tabAttendance")}
-        {nav("payments", "student.tabPayments")}
-        {nav("vocabulary", "student.tabVocabulary")}
-        {nav("books", "student.tabBooks")}
-        {nav("homework", "student.tabHomework")}
-        {nav("notes", "student.tabNotes")}
+        {TABS.map((key) => nav(key, `student.tab${key[0].toUpperCase()}${key.slice(1)}`))}
       </nav>
 
       {tab === "overview" && (
