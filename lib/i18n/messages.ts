@@ -750,6 +750,12 @@ const messages = {
   "student.setMainBook": ["Set as main book", "Зробити основною книгою", "Сделать основной книгой", "Als Hauptbuch festlegen", "Ustaw jako główną książkę", "Establecer como libro principal"],
   "student.noBooks": ["No books assigned yet.", "Книг ще не призначено.", "Книги ещё не назначены.", "Noch keine Bücher zugewiesen.", "Nie przypisano jeszcze książek.", "Aún no hay libros asignados."],
   "student.noLessons": ["No lessons yet.", "Занять ще немає.", "Занятий ещё нет.", "Noch keine Stunden.", "Brak lekcji.", "Aún no hay lecciones."],
+  "student.nextLesson": ["Next lesson", "Наступне заняття", "Следующее занятие", "Nächste Stunde", "Następna lekcja", "Próxima lección"],
+  "student.lastLesson": ["Last lesson", "Останнє заняття", "Последнее занятие", "Letzte Stunde", "Ostatnia lekcja", "Última lección"],
+  "student.lastHomework": ["Latest homework", "Останнє домашнє завдання", "Последнее домашнее задание", "Letzte Hausaufgabe", "Ostatnia praca domowa", "Última tarea"],
+  "student.recentWords": ["Recent words", "Нові слова", "Новые слова", "Neue Wörter", "Nowe słowa", "Palabras recientes"],
+  "student.openHistory": ["Full lesson history", "Повна історія занять", "Полная история занятий", "Vollständiger Stundenverlauf", "Pełna historia lekcji", "Historial completo"],
+
   "student.level": ["English level", "Рівень англійської", "Уровень английского", "Englischlevel", "Poziom angielskiego", "Nivel de inglés"],
   "student.price": ["Lesson price", "Ціна заняття", "Стоимость занятия", "Stundenpreis", "Cena lekcji", "Precio por lección"],
   "student.duration": ["Lesson duration", "Тривалість заняття", "Длительность занятия", "Stundendauer", "Czas trwania lekcji", "Duración de la lección"],

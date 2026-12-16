@@ -3535,3 +3535,13 @@ html[data-theme="dark"] .timetable td.tt-blocked,
 html[data-theme="dark"] .timetable td.tt-unavail { background: #232230; }
 .timetable th.tt-today { color: var(--purple); font-weight: 700; }
 .timetable tr.tt-now-row td { border-top: 2px solid var(--purple); }
+
+/* Student overview summary */
+.overview-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--space-4); margin-bottom: var(--space-4); }
+.overview-item { display: flex; flex-direction: column; gap: 4px; padding: var(--space-3); border: 1px solid var(--line); border-radius: 12px; background: var(--surface); min-width: 0; }
+.overview-item small { color: var(--muted); font-size: 0.8rem; }
+.overview-item strong { font-size: 0.95rem; overflow-wrap: anywhere; }
+.overview-item span { color: var(--muted); font-size: 0.82rem; }
+@media (max-width: 640px) {
+  .overview-grid { grid-template-columns: 1fr 1fr; gap: var(--space-2); }
+}

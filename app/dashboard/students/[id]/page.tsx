@@ -27,6 +27,10 @@ const TABS = ["overview", "lessons", "attendance", "vocabulary", "homework", "bo
 type Tab = (typeof TABS)[number];
 
 
+function currentTimestamp(): number {
+  return Date.now();
+}
+
 function text(value: unknown): string {
   return value === null || value === undefined ? "" : String(value);
 }
@@ -145,6 +149,14 @@ export default async function StudentProfilePage({
   const lessonsPerWeek = typeof student.lessons_per_week === "number" ? student.lessons_per_week : null;
   const initials = text(student.full_name).split(/\s+/).slice(0, 2).map((part) => part[0]).join("").toUpperCase();
   const studentOption = [{ id, full_name: text(student.full_name) }];
+  const nowMs = currentTimestamp();
+  const stamp = (value: unknown) => text(value).slice(0, 16).replace("T", " ");
+  const upcoming = lessons
+    .filter((lesson) => lesson.status === "confirmed" && new Date(text(lesson.starts_at)).getTime() > nowMs)
+    .sort((a, b) => new Date(text(a.starts_at)).getTime() - new Date(text(b.starts_at)).getTime())[0];
+  const lastLesson = lessons.find((lesson) => new Date(text(lesson.starts_at)).getTime() <= nowMs);
+  const latestHomework = homework[0];
+  const recentWords = vocabulary.slice(0, 6);
 
   const nav = (key: Tab, labelKey: string) => (
     <Link key={key} href={`/dashboard/students/${id}?tab=${key}`} className={tab === key ? "profile-tab is-active" : "profile-tab"}>{t(labelKey)}</Link>
@@ -179,6 +191,28 @@ export default async function StudentProfilePage({
 
       {tab === "overview" && (
         <section className="panel">
+          <div className="overview-grid">
+            <div className="overview-item">
+              <small>{t("student.nextLesson")}</small>
+              <strong>{upcoming ? stamp(upcoming.starts_at) : "—"}</strong>
+              {upcoming ? <span>{text(upcoming.topic) || t("common.englishLesson")}</span> : null}
+            </div>
+            <div className="overview-item">
+              <small>{t("student.lastLesson")}</small>
+              <strong>{lastLesson ? stamp(lastLesson.starts_at) : "—"}</strong>
+              {lastLesson ? <span>{text(lastLesson.topic) || t("common.englishLesson")}</span> : null}
+            </div>
+            <div className="overview-item">
+              <small>{t("student.lastHomework")}</small>
+              <strong>{latestHomework ? text(latestHomework.title) : "—"}</strong>
+              {latestHomework ? <span>{text(latestHomework.status)}</span> : null}
+            </div>
+            <div className="overview-item">
+              <small>{t("student.recentWords")}</small>
+              <strong>{recentWords.length ? recentWords.map((word) => text(word.term)).join(", ") : "—"}</strong>
+            </div>
+          </div>
+          <p><Link className="text-link" href={`/dashboard/students/${id}?tab=lessons`}>{t("student.openHistory")}</Link></p>
           <dl className="profile-facts">
             <div><dt>{t("student.level")}</dt><dd>{text(student.english_level)}</dd></div>
             <div><dt>{t("student.price")}</dt><dd>{price > 0 ? `${price} ${currency}` : "—"}</dd></div>
