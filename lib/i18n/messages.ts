@@ -840,6 +840,7 @@ const messages = {
   "calendar.pendingReq": ["Request pending", "Запит очікує", "Запрос ожидает", "Anfrage ausstehend", "Prośba oczekuje", "Solicitud pendiente"],
   "calendar.confirmedLesson": ["Confirmed lesson", "Підтверджене заняття", "Подтверждённое занятие", "Bestätigte Stunde", "Potwierdzona lekcja", "Lección confirmada"],
   "calendar.unavailableSlot": ["Unavailable", "Недоступно", "Недоступно", "Nicht verfügbar", "Niedostępne", "No disponible"],
+  "calendar.conductedLesson": ["Conducted", "Проведено", "Проведено", "Gehalten", "Odbyta", "Impartida"],
   "calendar.externalBusy": ["Busy (external calendar)", "Зайнято (зовнішній календар)", "Занято (внешний календарь)", "Beschäftigt (externer Kalender)", "Zajęte (kalendarz zewnętrzny)", "Ocupado (calendario externo)"],
   "calendar.duration": ["Duration", "Тривалість", "Длительность", "Dauer", "Czas trwania", "Duración"],
   "calendar.pickSlot": ["Select a free slot to book a lesson.", "Виберіть вільний інтервал, щоб забронювати заняття.", "Выберите свободный интервал, чтобы забронировать занятие.", "Wählen Sie einen freien Zeitraum, um eine Stunde zu buchen.", "Wybierz wolny termin, aby umówić lekcję.", "Seleccione un horario libre para reservar una lección."],

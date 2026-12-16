@@ -3513,3 +3513,25 @@ html[data-theme="dark"] .toolbar-search { background: var(--surface); }
 @media (max-width: 760px) {
   .profile-header-meta { margin-left: 0; width: 100%; }
 }
+
+/* ---- Calendar slots: colour + icon, never colour alone ---- */
+.timetable td.tt-done { background: var(--green-soft, #e9f7f0); color: #1f6a4b; }
+.timetable td.tt-booked { background: var(--purple-soft, #f0ecfc); color: #4b3b96; }
+.timetable td.tt-lesson { background: #e3dcfb; color: #3d2f80; }
+.timetable td.tt-pending { background: var(--orange-soft, #fdf2e3); color: #8a5312; }
+.timetable td.tt-free { background: var(--surface); }
+.timetable td.tt-blocked, .timetable td.tt-unavail, .timetable td.tt-external { background: #ecebf1; color: var(--muted); }
+.tt-legend .sw { border: 1px solid var(--line); }
+.tt-legend .sw-free { background: var(--surface); }
+.tt-legend .sw-lesson { background: #e3dcfb; }
+.tt-legend .sw-pending { background: var(--orange-soft, #fdf2e3); }
+.tt-legend .sw-done { background: var(--green-soft, #e9f7f0); }
+.tt-legend .sw-blocked { background: #ecebf1; }
+html[data-theme="semi-dark"] .timetable td.tt-blocked,
+html[data-theme="dark"] .timetable td.tt-unavail,
+html[data-theme="semi-dark"] .timetable td.tt-external,
+html[data-theme="dark"] .timetable td.tt-external { background: #2c2b38; }
+html[data-theme="dark"] .timetable td.tt-blocked,
+html[data-theme="dark"] .timetable td.tt-unavail { background: #232230; }
+.timetable th.tt-today { color: var(--purple); font-weight: 700; }
+.timetable tr.tt-now-row td { border-top: 2px solid var(--purple); }

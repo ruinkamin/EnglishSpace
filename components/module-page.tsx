@@ -753,12 +753,15 @@ function TimetableGrid({ role, records, bookings, availability, blockedPeriods, 
     const endUtc = new Date(utc.getTime() + 30 * 60_000);
     const lesson = records.find((r) => overlaps(utc, endUtc, r));
     if (lesson) {
-      return { cls: "tt-lesson", label: overlaps(utc, endUtc, lesson) && new Date(String(lesson.starts_at)).getTime() === utc.getTime() ? rowStudentName(lesson) : "", free: false, utc };
+      const atStart = new Date(String(lesson.starts_at)).getTime() === utc.getTime();
+      const conducted = String(lesson.status) === "completed" || Boolean(lesson.attendance);
+      return { cls: conducted ? "tt-done" : "tt-lesson", label: atStart ? `✓ ${rowStudentName(lesson)}` : "", free: false, utc };
     }
     const booking = bookings.find((r) => overlaps(utc, endUtc, r));
     if (booking) {
       const atStart = new Date(String(booking.starts_at)).getTime() === utc.getTime();
-      return { cls: booking.status === "pending" ? "tt-pending" : "tt-booked", label: atStart ? rowStudentName(booking) : "", free: false, utc };
+      const pending = String(booking.status) === "pending";
+      return { cls: pending ? "tt-pending" : "tt-booked", label: atStart ? `${pending ? "◷" : "✓"} ${rowStudentName(booking)}` : "", free: false, utc };
     }
     if (blockedPeriods.some((r) => overlaps(utc, endUtc, r))) return { cls: "tt-blocked", label: "", free: false, utc };
     if (icalBusyPeriods.some((p) => utc.getTime() < new Date(p.end).getTime() && endUtc.getTime() > new Date(p.start).getTime())) return { cls: "tt-external", label: "", free: false, utc };
@@ -791,17 +794,22 @@ function TimetableGrid({ role, records, bookings, availability, blockedPeriods, 
         </div>
       </div>
       <div className="tt-legend">
-        <span><span className="sw" style={{ background: "#eef7ee" }} />{t("calendar.free")}</span>
-        <span><span className="sw" style={{ background: "#d9e8ff" }} />{t("calendar.confirmedLesson")}</span>
-        <span><span className="sw" style={{ background: "#c9dcff" }} />{t("calendar.booked")}</span>
-        <span><span className="sw" style={{ background: "#ffe9b8" }} />{t("calendar.pendingReq")}</span>
-        <span><span className="sw" style={{ background: "#e4e4e8" }} />{t("calendar.unavailableSlot")}</span>
+        <span><span className="sw sw-free" />{t("calendar.free")}</span>
+        <span><span className="sw sw-lesson" />✓ {t("calendar.confirmedLesson")}</span>
+        <span><span className="sw sw-pending" />◷ {t("calendar.pendingReq")}</span>
+        <span><span className="sw sw-done" />✓ {t("calendar.conductedLesson")}</span>
+        <span><span className="sw sw-blocked" />{t("calendar.unavailableSlot")}</span>
       </div>
       <table className="timetable">
-        <thead><tr><th></th>{days.map((day) => <th key={day.utc}>{date(new Date(day.utc).toISOString())}</th>)}</tr></thead>
+        <thead><tr><th></th>{days.map((day) => <th key={day.utc} className={day.utc === kyivSlotUtc(kyivToday().y, kyivToday().mo, kyivToday().d, 0, 0).getTime() ? "tt-today" : undefined}>{date(new Date(day.utc).toISOString())}</th>)}</tr></thead>
         <tbody>
-          {slotStarts.map((startMin) => (
-            <tr key={startMin}>
+          {slotStarts.map((startMin) => {
+            const slotIsNow = days.some((day) => {
+              const slotUtc = kyivSlotUtc(day.y, day.mo, day.d, Math.floor(startMin / 60), startMin % 60);
+              return now >= slotUtc.getTime() && now < slotUtc.getTime() + 30 * 60_000;
+            });
+            return (
+            <tr key={startMin} className={slotIsNow ? "tt-now-row" : undefined}>
               <td>{pad2(Math.floor(startMin / 60))}:{pad2(startMin % 60)}</td>
               {days.map((day) => {
                 const info = slotInfo(day, startMin);
@@ -818,7 +826,8 @@ function TimetableGrid({ role, records, bookings, availability, blockedPeriods, 
                 );
               })}
             </tr>
-          ))}
+            );
+          })}
         </tbody>
       </table>
       {role === "student" && selected && (

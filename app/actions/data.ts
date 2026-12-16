@@ -415,6 +415,12 @@ export async function createBookingAction(data: FormData): Promise<ActionResult>
       expected_updated_at: snapshot?.updatedAt ?? null,
     });
     if (error) {
+      if (/booking duration/i.test(error.message ?? "")) {
+        throw new Error("Выбранная длительность занятия недоступна. Попробуйте 30, 60, 90 или 120 минут ещё раз.");
+      }
+      if (/overlap|exclusion|conflicting/i.test(error.message ?? "")) {
+        throw new Error("Это время только что заняли. Выберите другой интервал.");
+      }
       throw new Error(`Не удалось создать бронирование: ${error.message ?? "ошибка базы данных"}`);
     }
     revalidatePath("/dashboard/bookings");
