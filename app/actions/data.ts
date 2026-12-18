@@ -17,6 +17,7 @@ import { normalizeCurrency } from "@/lib/currency";
 import { connectIcalFeed, connectPreplyFeed, disconnectIcalFeed, disconnectPreplyFeed, getIcalBusyPeriods, isExternallyBusy } from "@/lib/ical";
 import { parseGoogleCalendarLink } from "@/lib/google-embed";
 import { getWorkspaceContext, requireTutor } from "@/lib/workspace";
+import { notifyTutorTelegram, siteUrl, type TelegramKeyboard } from "@/lib/telegram";
 
 function text(data: FormData, key: string, label: string, maxLength = 1000) {
   const value = data.get(key);
@@ -423,6 +424,18 @@ export async function createBookingAction(data: FormData): Promise<ActionResult>
       }
       throw new Error(`Не удалось создать бронирование: ${error.message ?? "ошибка базы данных"}`);
     }
+    const { data: pendingRows } = await current.supabase.from("bookings")
+      .select("id").eq("workspace_id", current.workspaceId).eq("student_id", student.id)
+      .eq("status", "pending").eq("starts_at", startsAt).limit(1);
+    const pendingBooking = pendingRows?.[0] ?? null;
+    const openBookings: TelegramKeyboard[number] = [{ text: "Open in English Space", url: `${siteUrl()}/dashboard/bookings` }];
+    void notifyTelegram(
+      current.workspaceId,
+      `New lesson request — ${startsAt}.`,
+      pendingBooking
+        ? [[{ text: "Confirm", callback_data: `bk:approve:${pendingBooking.id}` }, { text: "Reject", callback_data: `bk:reject:${pendingBooking.id}` }], openBookings]
+        : [openBookings],
+    );
     revalidatePath("/dashboard/bookings");
     revalidatePath("/dashboard");
     return { ok: true, message: "Запрос отправлен преподавателю." };
@@ -538,6 +551,9 @@ export async function requestLessonCancellationAction(data: FormData): Promise<A
         throw error;
       }
     }
+    if (current.role === "student") {
+      void notifyTelegram(current.workspaceId, "A student requested a lesson cancellation. Open English Space to review it.", [[{ text: "Open in English Space", url: `${siteUrl()}/dashboard/calendar` }]]);
+    }
     revalidatePath("/dashboard/calendar");
     revalidatePath("/dashboard/lessons");
     return {
@@ -596,6 +612,7 @@ export async function rescheduleLessonAction(data: FormData): Promise<ActionResu
       starts_at: startsAt,
       ends_at: endsAt,
     } as LessonCalendarData);
+    void notifyTelegram(current.workspaceId, `Lesson rescheduled to ${startsAt}.`, [[{ text: "Open in English Space", url: `${siteUrl()}/dashboard/calendar` }]]);
     revalidatePath("/dashboard/calendar");
     revalidatePath("/dashboard/lessons");
     return { ok: true, message: "Занятие перенесено.", warning };
@@ -705,6 +722,14 @@ async function notifyBestEffort(
   });
 }
 
+async function notifyTelegram(workspaceId: string, textBody: string, keyboard?: TelegramKeyboard) {
+  try {
+    await notifyTutorTelegram(workspaceId, textBody, keyboard);
+  } catch {
+    // Telegram notifications are optional.
+  }
+}
+
 function normalizeVocabTerm(term: string): string {
   return term.trim().toLowerCase().replace(/\s+/g, " ");
 }
@@ -775,6 +800,7 @@ export async function submitHomeworkAction(data: FormData): Promise<ActionResult
     const { data: member } = await current.supabase.from("workspace_members")
       .select("user_id").eq("workspace_id", current.workspaceId).eq("role", "tutor").limit(1).maybeSingle();
     await notifyBestEffort(current, member?.user_id, "notification.homework.submitted", "Homework submitted", "A student submitted an assignment.");
+    void notifyTelegram(current.workspaceId, "Homework submitted by a student. Open English Space to review it.", [[{ text: "Open in English Space", url: `${siteUrl()}/dashboard/homework` }]]);
     revalidatePath("/dashboard/homework");
     revalidatePath("/dashboard");
     return { ok: true, message: "Ответ отправлен преподавателю." };
@@ -1077,6 +1103,9 @@ export async function sendMessageAction(data: FormData): Promise<ActionResult> {
       throw error;
     }
     await notifyBestEffort(current, recipientId, "notification.message.received", "New message", "You have a new message.");
+    if (current.role === "student") {
+      void notifyTelegram(current.workspaceId, `New message from a student: ${body.slice(0, 300)}`, [[{ text: "Open in English Space", url: `${siteUrl()}/dashboard/messages` }]]);
+    }
     revalidatePath("/dashboard/messages");
     return { ok: true, message: "Сообщение отправлено в кабинет получателя." };
   });

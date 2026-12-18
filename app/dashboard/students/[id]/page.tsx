@@ -19,11 +19,15 @@ import {
   updateStudentAction,
 } from "@/app/actions/data";
 import { getWorkspaceContext } from "@/lib/workspace";
+import LessonInsights, { type InsightRow } from "@/components/lesson-insights";
+import MonthlyProgress, { type MonthlyRow } from "@/components/monthly-progress";
+import { aiConfigured } from "@/lib/ai-insights";
+import { parseInsightReport, parseMonthlyContent } from "@/lib/insight-schema";
 import { normalizeCurrency } from "@/lib/currency";
 import { cookies } from "next/headers";
 import { isLocale, translate, type Locale } from "@/lib/i18n/messages";
 
-const TABS = ["overview", "lessons", "attendance", "vocabulary", "homework", "books", "payments", "notes"] as const;
+const TABS = ["overview", "lessons", "attendance", "vocabulary", "homework", "books", "payments", "ai", "progress", "notes"] as const;
 type Tab = (typeof TABS)[number];
 
 
@@ -157,6 +161,32 @@ export default async function StudentProfilePage({
   const lastLesson = lessons.find((lesson) => new Date(text(lesson.starts_at)).getTime() <= nowMs);
   const latestHomework = homework[0];
   const recentWords = vocabulary.slice(0, 6);
+
+  let aiInsights: InsightRow[] = [];
+  let monthReports: MonthlyRow[] = [];
+  if (tab === "ai") {
+    const [insightsResult, sharesResult] = await Promise.all([
+      supabase.from("lesson_insights").select("id, lesson_id, source, transcript, report, created_at")
+        .eq("workspace_id", workspaceId).eq("student_id", id).order("created_at", { ascending: false }).limit(30),
+      supabase.from("lesson_insight_shares").select("insight_id").eq("workspace_id", workspaceId).eq("student_id", id),
+    ]);
+    if (insightsResult.error && !/does not exist|schema cache/i.test(insightsResult.error.message)) throw insightsResult.error;
+    const sharedIds = new Set((sharesResult.error ? [] : sharesResult.data ?? []).map((row) => text(row.insight_id)));
+    aiInsights = (insightsResult.error ? [] : insightsResult.data ?? []).map((row) => ({
+      id: text(row.id), lesson_id: text(row.lesson_id), source: text(row.source), transcript: text(row.transcript),
+      created_at: text(row.created_at), shared: sharedIds.has(text(row.id)), report: parseInsightReport(row.report),
+    }));
+  }
+  if (tab === "progress") {
+    const reportsResult = await supabase.from("monthly_reports").select("*")
+      .eq("workspace_id", workspaceId).eq("student_id", id).order("report_month", { ascending: false }).limit(24);
+    if (reportsResult.error && !/does not exist|schema cache/i.test(reportsResult.error.message)) throw reportsResult.error;
+    monthReports = (reportsResult.error ? [] : reportsResult.data ?? []).map((row) => ({
+      id: text(row.id), month: text(row.report_month).slice(0, 7), title: text(row.title), status: text(row.status),
+      content: parseMonthlyContent(row.content ?? { summary: text(row.body) }),
+      teacher_comment: text(row.teacher_comment), updated_at: text(row.updated_at ?? row.created_at),
+    }));
+  }
 
   const nav = (key: Tab, labelKey: string) => (
     <Link key={key} href={`/dashboard/students/${id}?tab=${key}`} className={tab === key ? "profile-tab is-active" : "profile-tab"}>{t(labelKey)}</Link>
@@ -421,6 +451,17 @@ export default async function StudentProfilePage({
           />
         </section>
       )}
+
+      {tab === "ai" && (
+        <LessonInsights
+          studentId={id}
+          lessons={lessons.map((l) => ({ id: String(l.id), label: `${text(l.starts_at).slice(0, 16).replace("T", " ")} · ${text(l.topic) || t("common.englishLesson")}` }))}
+          insights={aiInsights}
+          aiReady={aiConfigured()}
+        />
+      )}
+
+      {tab === "progress" && <MonthlyProgress studentId={id} reports={monthReports} />}
     </div>
   );
 }

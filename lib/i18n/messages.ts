@@ -741,6 +741,8 @@ const messages = {
   "student.tabBooks": ["Books", "Книги", "Книги", "Bücher", "Książki", "Libros"],
   "student.tabHomework": ["Homework", "Домашнє завдання", "Домашнее задание", "Hausaufgaben", "Praca domowa", "Tarea"],
   "student.tabNotes": ["Notes", "Нотатки", "Заметки", "Notizen", "Notatki", "Notas"],
+  "student.tabAi": ["AI insights", "AI-аналіз", "AI-анализ", "KI-Analyse", "Analiza AI", "Análisis IA"],
+  "student.tabProgress": ["Progress", "Прогрес", "Прогресс", "Fortschritt", "Postępy", "Progreso"],
   "student.privateNotes": ["Private tutor notes", "Приватні нотатки викладача", "Приватные заметки преподавателя", "Private Notizen des Lehrers", "Prywatne notatki nauczyciela", "Notas privadas del tutor"],
   "common.min": ["min", "хв", "мин", "Min.", "min", "min"],
   "student.needsSetup": ["Setup needed", "Потрібне налаштування", "Нужна настройка", "Einrichtung nötig", "Wymaga konfiguracji", "Falta configurar"],

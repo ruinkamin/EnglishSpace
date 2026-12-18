@@ -3545,3 +3545,46 @@ html[data-theme="dark"] .timetable td.tt-unavail { background: #232230; }
 @media (max-width: 640px) {
   .overview-grid { grid-template-columns: 1fr 1fr; gap: var(--space-2); }
 }
+
+/* Virtual classroom, whiteboard, AI insights, payments */
+.classroom { display: grid; gap: 20px; }
+.classroom-head { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; align-items: flex-start; }
+.classroom-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.classroom-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; }
+.stack { display: grid; gap: 14px; }
+.lesson-timer { display: flex; gap: 8px; align-items: center; }
+.lesson-timer strong { font-size: 20px; font-variant-numeric: tabular-nums; }
+.lesson-timer.is-done strong { color: #dc2626; }
+.whiteboard { display: grid; gap: 10px; }
+.whiteboard-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.whiteboard-tool { border: 1px solid rgba(109, 40, 217, 0.25); background: transparent; color: inherit; border-radius: 10px; padding: 6px 10px; font-size: 13px; cursor: pointer; line-height: 1.2; }
+.whiteboard-tool:hover:not(:disabled) { background: rgba(109, 40, 217, 0.08); }
+.whiteboard-tool:disabled { opacity: 0.5; cursor: default; }
+.whiteboard-tool.is-active { background: #6d28d9; border-color: #6d28d9; color: #fff; }
+.whiteboard-canvas-wrap { width: 100%; overflow: hidden; border-radius: 14px; border: 1px solid rgba(109, 40, 217, 0.15); background: #fff; }
+.whiteboard-canvas { display: block; width: 100%; height: auto; aspect-ratio: 16 / 10; touch-action: none; user-select: none; }
+.whiteboard-text { font-family: inherit; }
+.whiteboard-status { font-size: 13px; }
+.whiteboard-hint { font-size: 12px; }
+.whiteboard-file { display: inline-flex; align-items: center; }
+.insight-card { display: grid; gap: 10px; }
+.insight-view h4 { margin: 10px 0 4px; font-size: 14px; }
+.insight-editor { display: grid; gap: 10px; }
+.insight-field { display: grid; gap: 4px; font-size: 13px; }
+.insight-field input, .insight-field textarea, .vocab-edit-row input { width: 100%; border: 1px solid rgba(100, 90, 140, 0.25); border-radius: 10px; padding: 8px 10px; background: transparent; color: inherit; font: inherit; }
+.insight-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; align-items: end; }
+.vocab-pick { display: grid; gap: 8px; justify-items: start; }
+.vocab-pick-row { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; }
+.vocab-pick-row input { margin-top: 4px; }
+.vocab-edit-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 6px; width: 100%; }
+.pay-now { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; align-items: center; margin-top: 12px; }
+.pay-now-controls { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
+.pay-now-controls label { display: grid; gap: 4px; font-size: 13px; }
+.pay-now-controls input { width: 90px; }
+.form-error { color: #dc2626; font-size: 13px; }
+.telegram-code { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.telegram-code code { font-size: 16px; padding: 6px 10px; border-radius: 10px; background: rgba(109, 40, 217, 0.08); }
+@media (max-width: 640px) {
+  .classroom-head { flex-direction: column; }
+  .pay-now { flex-direction: column; align-items: stretch; }
+}

@@ -5,6 +5,7 @@ import { getGoogleCalendarConnection } from "@/lib/google-calendar";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { normalizeCurrency } from "@/lib/currency";
 import { getIcalBusyPeriods, getIcalConnection } from "@/lib/ical";
+import { telegramBotToken, telegramWebhookSecret } from "@/lib/telegram";
 import { syncGoogleQuietly } from "@/lib/google-sync";
 
 const sections = new Set<ModuleKey>([
@@ -112,6 +113,7 @@ export default async function DashboardSectionPage({
   let aiReports: DataRow[] = [];
   let settings: DataRow | null = null;
   let googleConnection = null;
+  let telegram: { configured: boolean; linked: boolean; enabled: boolean; pendingCode: string } | null = null;
 
 
   {
@@ -648,6 +650,19 @@ export default async function DashboardSectionPage({
     }
     icalStatus = (await getIcalConnection(workspaceId)) as DataRow | null;
     icalBusyPeriods = await getIcalBusyPeriods(workspaceId);
+    const [telegramLinkResult, telegramCodeResult] = await Promise.all([
+      supabase.from("telegram_links").select("notifications_enabled")
+        .eq("workspace_id", workspaceId).eq("user_id", user.id).maybeSingle(),
+      supabase.from("telegram_link_codes").select("code, expires_at")
+        .eq("workspace_id", workspaceId).eq("user_id", user.id).gt("expires_at", new Date().toISOString())
+        .order("expires_at", { ascending: false }).limit(1).maybeSingle(),
+    ]);
+    telegram = {
+      configured: Boolean(telegramBotToken() && telegramWebhookSecret()),
+      linked: !telegramLinkResult.error && Boolean(telegramLinkResult.data),
+      enabled: Boolean(telegramLinkResult.data?.notifications_enabled),
+      pendingCode: (!telegramCodeResult.error && telegramCodeResult.data?.code ? String(telegramCodeResult.data.code) : ""),
+    };
   }
 
   return (
@@ -664,6 +679,7 @@ export default async function DashboardSectionPage({
       attendanceRecords={attendanceRecords}
       aiReports={aiReports}
       googleConnection={googleConnection}
+      telegram={telegram}
       googleStatus={calendar}
       paymentBalances={paymentBalances}
       paymentTemplate={paymentTemplate}

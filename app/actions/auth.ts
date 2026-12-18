@@ -252,6 +252,8 @@ export async function linkStudentCard(
       await supabase.from("workspace_members")
         .insert({ user_id: user.id, workspace_id: card.workspace_id, role: "student" });
     }
+    const { notifyTutorTelegram } = await import("@/lib/telegram");
+    await notifyTutorTelegram(card.workspace_id, "A new student joined your English Space.");
   } catch {
     // Linking is best-effort here; membership created by the DB trigger still applies.
   }

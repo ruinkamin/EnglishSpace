@@ -12,6 +12,8 @@ import { translate } from "@/lib/i18n/messages";
 import { translateStaticText, translateStatus } from "@/lib/i18n/static-text";
 import { analyzeLessonTranscriptAction, checkHomeworkWithAIAction } from "@/app/actions/ai";
 import { GoogleCalendarSettings } from "@/components/google-calendar-settings";
+import PayNow from "@/components/pay-now";
+import TelegramPanel from "@/components/telegram-panel";
 import type { GoogleCalendarConnection } from "@/lib/google-calendar";
 import {
   addVocabularyAction,
@@ -472,6 +474,7 @@ export function ModulePage({
   books = [],
   conversationStudents = [],
   studentLessonsPerWeek = null,
+  telegram = null,
   headingKey,
 }: {
   section: ModuleKey;
@@ -497,6 +500,7 @@ export function ModulePage({
   books?: Row[];
   conversationStudents?: Row[];
   studentLessonsPerWeek?: number | null;
+  telegram?: { configured: boolean; linked: boolean; enabled: boolean; pendingCode: string } | null;
   headingKey?: string;
 }) {
   return (
@@ -516,6 +520,7 @@ export function ModulePage({
       {section === "announcements" && role === "tutor" && <AnnouncementsModule records={records} students={students} />}
       {section === "settings" && role === "tutor" && (
         <SettingsModule
+          telegram={telegram}
           paymentDetails={paymentDetails}
           settings={settings ?? null}
           availability={availability ?? []}
@@ -1145,6 +1150,7 @@ function LessonRecords({ records, showAttendance }: { records: Row[]; showAttend
               <strong>{value(lesson, "topic") || t("common.englishLesson")}</strong>
               <small>{date(value(lesson, "starts_at"))} · {showAttendance && student?.id ? <Link href={`/dashboard/students/${student.id}`}>{student.full_name}</Link> : (student?.full_name ?? t("lesson.myLesson"))}</small>
               {value(lesson, "meeting_url") && <a className="text-link" href={value(lesson, "meeting_url")} target="_blank" rel="noreferrer">{t("calendar.connect")}</a>}
+              {value(lesson, "status") === "confirmed" && <Link className="text-link" href={`/dashboard/lessons/${value(lesson, "id")}`}>{t("lesson.workspace")}</Link>}
             </div>
             <StatusTag text={attendance?.status ?? value(lesson, "status")} />
             {showAttendance && value(lesson, "status") === "confirmed" && (
@@ -1600,6 +1606,9 @@ function PaymentsModule({
             {balances.some((balance) => balance.paid_lessons === null) && <small>{t("payments.noPrice")}</small>}
           </div>
         )}
+        {role !== "tutor" && balances[0] && (
+          <PayNow price={balances[0].lesson_price ?? null} currency={balances[0].currency} remaining={balances[0].remaining} />
+        )}
         {role === "tutor" && (
         <section className="panel">
           <div className="panel-heading">
@@ -2014,6 +2023,7 @@ function notificationText(locale: ReturnType<typeof useI18n>["locale"], row: Row
 }
 
 function SettingsModule({
+  telegram = null,
   paymentDetails = [],
   settings,
   availability,
@@ -2023,6 +2033,7 @@ function SettingsModule({
   icalStatus = null,
   publicCalendarId = "",
 }: {
+  telegram?: { configured: boolean; linked: boolean; enabled: boolean; pendingCode: string } | null;
   paymentDetails?: Row[];
   settings: Row | null;
   availability: Row[];
@@ -2131,6 +2142,7 @@ function SettingsModule({
         <DataForm action={disconnectPreplyAction} students={[]} buttonLabel="preply.disconnect" fields={[]} />
       </section>
       <GoogleCalendarSettings connection={googleConnection} initialNotice={googleStatus} />
+      {telegram ? <TelegramPanel configured={telegram.configured} linked={telegram.linked} enabled={telegram.enabled} pendingCode={telegram.pendingCode} /> : null}
       <section className="panel settings-integration">
         <h2>{t("settings.integrations")}</h2>
         <p>{t("settings.aiNote")}</p>
