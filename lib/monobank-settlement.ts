@@ -1,6 +1,6 @@
 import "server-only";
 import { createSupabaseAdminClient } from "@/lib/supabase/admin";
-import { getMonobankInvoiceStatus, invoiceStatusFor, monobankToken } from "@/lib/monobank";
+import { getMonobankInvoiceStatus, invoiceStatusFor, monobankStatusMatchesInvoice, monobankToken } from "@/lib/monobank";
 import { notifyTutorTelegram, siteUrl } from "@/lib/telegram";
 
 export type SettlementResult = "paid" | "already_paid" | "updated" | "ignored" | "mismatch";
@@ -21,14 +21,16 @@ export async function settleMonobankInvoice(monoInvoiceId: string): Promise<Sett
   if (invoice.status === "success") return "already_paid";
 
   const status = await getMonobankInvoiceStatus(token, monoInvoiceId);
-  if (status.status === "success") {
-    // The verified status must match the invoice we created.
-    if (Math.round(Number(invoice.amount) * 100) !== status.amount || status.ccy !== 980) {
-      await admin.from("payment_invoices")
-        .update({ failure_reason: "Amount mismatch on confirmation", updated_at: new Date().toISOString() })
-        .eq("id", invoice.id);
-      return "mismatch";
-    }
+  // Everything we credit must match the invoice we created: same Monobank invoice, same amount
+  // in kopecks, UAH only, and our own reference (the local invoice id) when Monobank echoes it.
+  const matchesInvoice =
+    status.invoiceId === monoInvoiceId &&
+    monobankStatusMatchesInvoice({ id: invoice.id, amount: Number(invoice.amount), currency: invoice.currency }, status);
+  if (!matchesInvoice) {
+    await admin.from("payment_invoices")
+      .update({ failure_reason: "Invoice details mismatch on confirmation", updated_at: new Date().toISOString() })
+      .eq("id", invoice.id);
+    return "mismatch";
   }
   const { data: outcome, error: rpcError } = await admin.rpc("server_complete_monobank_invoice", {
     target_invoice: invoice.id,

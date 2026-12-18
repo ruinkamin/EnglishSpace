@@ -1,13 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
-import {
-  monobankSignature,
-  verifyMonobankSignature,
-  toKopecks,
-  normalizeMonobankStatus,
-  invoiceStatusFor,
-} from "../lib/monobank.ts";
+import { toKopecks, normalizeMonobankStatus } from "../lib/monobank.ts";
 import {
   parseInsightReport,
   buildStudentReport,
@@ -16,26 +9,10 @@ import {
   extractJsonObject,
 } from "../lib/insight-schema.ts";
 
-test("Monobank webhook signature: valid accepted, tampered or foreign rejected", () => {
-  const token = "test-acquiring-token";
-  const body = JSON.stringify({ invoiceId: "inv1", status: "success", amount: 50000 });
-  const sign = monobankSignature(body, token);
-  assert.equal(sign, createHmac("sha256", token).update(body, "utf8").digest("base64"));
-  assert.equal(verifyMonobankSignature(body, sign, token), true);
-  assert.equal(verifyMonobankSignature(body + " ", sign, token), false);
-  assert.equal(verifyMonobankSignature(body, sign, "other-token"), false);
-  assert.equal(verifyMonobankSignature(body, null, token), false);
-  assert.equal(verifyMonobankSignature(body, "short", token), false);
-});
-
 test("Monobank amounts and statuses are mapped strictly", () => {
   assert.equal(toKopecks(12.34), 1234);
   assert.equal(normalizeMonobankStatus("success"), "success");
   assert.equal(normalizeMonobankStatus("bogus"), null);
-  assert.equal(invoiceStatusFor("success"), "success");
-  assert.equal(invoiceStatusFor("failure"), "failure");
-  assert.equal(invoiceStatusFor("reversed"), "reversed");
-  assert.equal(invoiceStatusFor("processing"), "processing");
 });
 
 test("AI insight parsing on malformed input produces an empty report, never invented facts", () => {

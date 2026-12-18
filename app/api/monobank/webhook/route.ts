@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { monobankToken, verifyMonobankSignature } from "@/lib/monobank";
+import { monobankToken, verifyMonobankWebhookSignature } from "@/lib/monobank";
 import { settleMonobankInvoice } from "@/lib/monobank-settlement";
 
 export async function POST(request: Request) {
@@ -7,13 +7,21 @@ export async function POST(request: Request) {
   if (!token) {
     return NextResponse.json({ error: "Monobank is not configured." }, { status: 503 });
   }
-  const rawBody = await request.text();
-  if (!verifyMonobankSignature(rawBody, request.headers.get("x-sign"), token)) {
+  // The signature covers the raw body bytes and must be checked before any parsing.
+  const rawBody = new Uint8Array(await request.arrayBuffer());
+  let signatureValid = false;
+  try {
+    signatureValid = await verifyMonobankWebhookSignature(rawBody, request.headers.get("x-sign"), token);
+  } catch (error) {
+    console.error("Monobank public key unavailable", error instanceof Error ? error.message : "unknown error");
+    return NextResponse.json({ error: "Unable to verify signature." }, { status: 503 });
+  }
+  if (!signatureValid) {
     return NextResponse.json({ error: "Invalid signature." }, { status: 401 });
   }
   let invoiceId = "";
   try {
-    const body = JSON.parse(rawBody) as { invoiceId?: unknown };
+    const body = JSON.parse(new TextDecoder().decode(rawBody)) as { invoiceId?: unknown };
     invoiceId = typeof body.invoiceId === "string" ? body.invoiceId : "";
   } catch {
     return NextResponse.json({ error: "Invalid payload." }, { status: 400 });
