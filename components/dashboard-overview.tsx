@@ -115,10 +115,6 @@ export function TutorOverview({
           <p className="eyebrow">{todayLabel}</p>
           <h1>{t(greetingKey)}</h1>
         </div>
-        <div className="button-row">
-          <Link className="primary-button compact-button" href="/dashboard/calendar">{t("quick.addLesson")}</Link>
-          <Link className="secondary-button compact-button" href="/dashboard/students">{t("quick.addStudent")}</Link>
-        </div>
       </header>
 
       <section className="metric-grid overview-metrics" aria-label={t("nav.overview")}>

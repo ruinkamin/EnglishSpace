@@ -76,3 +76,37 @@ test("every new ledger i18n key has six translations", () => {
     assert.equal(match[1].split('", "').length, 6, `expected 6 translations for ${key}`);
   }
 });
+
+test("migration 015 fixes ledger safety and payment details without destructive SQL", () => {
+  const safety = read("supabase/migrations/202612150015_ledger_safety_and_payment_details.sql");
+  for (const forbidden of [/drop\s+table/i, /truncate/i, /delete\s+from/i, /drop\s+column/i]) {
+    assert.doesNotMatch(safety, forbidden);
+  }
+  assert.match(safety, /reconfirm:/);
+  assert.match(safety, /:refund'/);
+  assert.match(safety, /payment:' \|\| old\.id::text \|\| ':deleted'/);
+  assert.match(safety, /where s\.id = les\.student_id and s\.workspace_id = les\.workspace_id/);
+  assert.match(safety, /'card_number'/);
+  assert.match(safety, /'banka_link'/);
+  assert.match(safety, /'purpose'/);
+  assert.match(safety, /revoke all on function public\.ledger_sync_payment\(\)/);
+});
+
+test("payment details form and display support card number, Banka link and purpose", () => {
+  const ui = read("components/module-page.tsx");
+  const actions = read("app/actions/data.ts");
+  for (const field of ["card_number", "banka_link", "purpose"]) {
+    assert.ok(ui.includes(`name: "${field}"`), `missing form field ${field}`);
+    assert.ok(actions.includes(`"${field}"`), `missing action field ${field}`);
+  }
+  assert.match(actions, /\^https\?:\\\/\\\/\[\^\\s\]\+\$/i);
+  assert.match(ui, /paymentDetails\.cardNumber/);
+  assert.match(ui, /paymentDetails\.bankaLink/);
+  assert.match(ui, /paymentDetails\.openLink/);
+});
+
+test("overview has no duplicate quick action buttons", () => {
+  const overview = read("components/dashboard-overview.tsx");
+  assert.doesNotMatch(overview, /quick\.addLesson/);
+  assert.doesNotMatch(overview, /quick\.addStudent/);
+});

@@ -430,10 +430,10 @@ export default async function DashboardSectionPage({
     if (tutor) {
       const [payments, confirmations] = await Promise.all([
         supabase.from("payments")
-          .select("id, student_id, amount, currency, status, description, created_at, students(id, full_name)")
+          .select("*, students(id, full_name)")
           .eq("workspace_id", workspaceId)
           .order("created_at", { ascending: false })
-          .limit(100),
+          .limit(1000),
         supabase.from("payment_confirmations")
           .select("*, students(id, full_name)")
           .eq("workspace_id", workspaceId)
@@ -453,7 +453,7 @@ export default async function DashboardSectionPage({
     } else if (studentId) {
       const [payments, confirmations] = await Promise.all([
         supabase.from("payments")
-          .select("id, student_id, amount, currency, status, description, created_at, students(id, full_name)")
+          .select("*, students(id, full_name)")
           .eq("workspace_id", workspaceId)
           .eq("student_id", studentId)
           .order("created_at", { ascending: false }),
@@ -474,6 +474,28 @@ export default async function DashboardSectionPage({
         })),
       ];
     }
+
+    // Confirmed confirmations already produced a payment row (migration 014):
+    // show that payment once and move its receipt over to it.
+    const receiptByPayment = new Map<string, DataRow>();
+    for (const row of records) {
+      if (row.record_type === "confirmation" && String(row.status ?? "") === "confirmed") {
+        const key = String(row.payment_id ?? "");
+        if (key) receiptByPayment.set(key, row);
+      }
+    }
+    records = records
+      .filter((row) => row.record_type !== "confirmation" || row.status === "pending")
+      .map((row) => {
+        if (row.record_type !== "payment") return row;
+        const conf = receiptByPayment.get(String(row.id ?? ""));
+        if (!conf) return row;
+        return {
+          ...row,
+          receipt_path: conf.receipt_path ?? "",
+          receipt_confirmation_id: conf.id ?? null,
+        };
+      });
   }
 
   if (section === "payments") {
@@ -532,40 +554,82 @@ export default async function DashboardSectionPage({
       };
     });
     ledgerCurrency = currency;
-    let ledgerQuery = supabase.from("ledger_entries")
-      .select("id, student_id, kind, amount, currency, description, lesson_id, payment_id, created_at, students(full_name)")
-      .eq("workspace_id", workspaceId)
-      .order("created_at", { ascending: false })
-      .limit(500);
-    if (!tutor) {
-      ledgerQuery = ledgerQuery.eq("student_id", studentId ?? "");
-    }
-    const ledgerResult = await ledgerQuery;
-    if (ledgerResult.error) {
-      if (!/ledger_entries|does not exist|schema cache|Could not find/i.test(ledgerResult.error.message)) {
-        raise(ledgerResult.error);
+    {
+      // The ledger is the source of truth once migration 014 is applied. Load the
+      // whole history in pages so totals and balances are never cut at one page.
+      const rows: DataRow[] = [];
+      let ledgerAvailable = true;
+      for (let from = 0; from < 10000; from += 1000) {
+        let pageQuery = supabase.from("ledger_entries")
+          .select("id, student_id, kind, amount, currency, description, lesson_id, payment_id, created_at, students(full_name)")
+          .eq("workspace_id", workspaceId)
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
+          .range(from, from + 999);
+        if (!tutor) {
+          pageQuery = pageQuery.eq("student_id", studentId ?? "");
+        }
+        const pageResult = await pageQuery;
+        if (pageResult.error) {
+          if (/ledger_entries|does not exist|schema cache|Could not find/i.test(pageResult.error.message)) {
+            ledgerAvailable = false;
+          } else {
+            raise(pageResult.error);
+          }
+          break;
+        }
+        rows.push(...(pageResult.data ?? []));
+        if (!pageResult.data || pageResult.data.length < 1000) break;
       }
-    } else {
-      ledgerEnabled = true;
-      ledgerEntries = (ledgerResult.data ?? []).map((row) => {
-        const rel = row.students as { full_name?: string } | null;
-        return { ...(row as unknown as LedgerEntry), student_name: rel?.full_name ?? "" };
-      });
+      if (ledgerAvailable) {
+        ledgerEnabled = true;
+        ledgerEntries = rows.map((row) => {
+          const rel = row.students as { full_name?: string } | null;
+          return { ...(row as unknown as LedgerEntry), student_name: rel?.full_name ?? "" };
+        });
+        const balanceByStudent = new Map<string, Map<string, number>>();
+        for (const entry of ledgerEntries) {
+          const perCurrency = balanceByStudent.get(entry.student_id) ?? new Map<string, number>();
+          const cur = String(entry.currency || currency);
+          perCurrency.set(cur, (perCurrency.get(cur) ?? 0) + Number(entry.amount ?? 0));
+          balanceByStudent.set(entry.student_id, perCurrency);
+        }
+        paymentBalances = paymentBalances.map((balance) => {
+          const net = Math.round((balanceByStudent.get(balance.student_id)?.get(currency) ?? 0) * 100) / 100;
+          const price = Number(balance.lesson_price ?? 0);
+          const paidLessons = price > 0 ? Math.floor(Math.max(net, 0) / price) : null;
+          const moneyRemainder = price > 0 && paidLessons !== null
+            ? Math.round((Math.max(net, 0) - paidLessons * price) * 100) / 100
+            : Math.max(net, 0);
+          return {
+            ...balance,
+            paid_total: net,
+            paid_lessons: paidLessons,
+            remaining: paidLessons,
+            money_remainder: moneyRemainder,
+          };
+        });
+      }
     }
-    const receiptPaths = records
-      .filter((r) => r.record_type === "confirmation" && typeof r.receipt_path === "string" && r.receipt_path)
-      .map((r) => String(r.receipt_path));
-    if (receiptPaths.length > 0) {
+    const receiptRecords = records.filter((r) => typeof r.receipt_path === "string" && r.receipt_path);
+    if (receiptRecords.length > 0) {
       const signed = await Promise.all(
-        receiptPaths.map((path) => supabase.storage.from("payment-receipts").createSignedUrl(path, 3600)),
+        receiptRecords.map((r) => {
+          const path = String(r.receipt_path);
+          return supabase.storage.from("payment-receipts").createSignedUrl(path, 3600);
+        }),
       );
-      let index = 0;
+      const urlByRecord = new Map<string, string>();
+      receiptRecords.forEach((r, index) => {
+        const url = signed[index]?.data?.signedUrl;
+        if (url) urlByRecord.set(`${String(r.record_type)}:${String(r.id)}`, url);
+      });
       records = records.map((r) => {
-        if (r.record_type !== "confirmation" || !r.receipt_path) return r;
-        const url = signed[index++]?.data?.signedUrl;
+        const url = urlByRecord.get(`${String(r.record_type)}:${String(r.id)}`);
         return url ? { ...r, receipt_url: url } : r;
       });
     }
+    records = [...records].sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")));
   }
 
   if (section === "library") {

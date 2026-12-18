@@ -1893,7 +1893,10 @@ type PaymentDetail = {
   label: string;
   recipient: string;
   bank: string;
+  card_number: string;
   iban: string;
+  banka_link: string;
+  purpose: string;
   instructions: string;
 };
 
@@ -1911,13 +1914,21 @@ export async function savePaymentDetailsAction(data: FormData): Promise<ActionRe
   return run(async () => {
     const current = await context();
     requireTutor(current.role);
+    const bankaLink = optionalText(data, "banka_link", 500);
+    if (bankaLink && !/^https?:\/\/[^\s]+$/i.test(bankaLink)) {
+      throw new Error("Ссылка на Monobank Банку должна начинаться с https://");
+    }
+    const purpose = optionalText(data, "purpose", 1000) || optionalText(data, "instructions", 1000);
     const detail: PaymentDetail = {
       id: optionalText(data, "detail_id", 80) || crypto.randomUUID(),
       label: text(data, "label", "Название", 120),
       recipient: optionalText(data, "recipient", 200),
       bank: optionalText(data, "bank", 200),
+      card_number: optionalText(data, "card_number", 40),
       iban: optionalText(data, "iban", 200),
-      instructions: optionalText(data, "instructions", 1000),
+      banka_link: bankaLink,
+      purpose,
+      instructions: purpose,
     };
     const existing = await readPaymentDetails(current);
     const next = existing.some((item) => item.id === detail.id)

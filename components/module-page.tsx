@@ -1548,18 +1548,26 @@ export function PaymentDetailsList({ details }: { details: Row[] }) {
   if (!details.length) {
     return null;
   }
+  const text = (item: Record<string, unknown>, key: string) =>
+    typeof item[key] === "string" ? String(item[key]).trim() : "";
   return (
     <div className="payment-details-list">
       <strong>{t("paymentDetails.title")}</strong>
       {details.map((detail, index) => {
-        const item = detail as Record<string, string>;
+        const item = detail as Record<string, unknown>;
+        const link = text(item, "banka_link");
+        const purpose = text(item, "purpose") || text(item, "instructions");
         return (
           <div className="payment-detail" key={index}>
-            {item.label && <strong>{item.label}</strong>}
-            {item.recipient && <span>{t("paymentDetails.recipient")}: {item.recipient}</span>}
-            {item.bank && <span>{t("paymentDetails.bank")}: {item.bank}</span>}
-            {item.iban && <span>{t("paymentDetails.iban")}: {item.iban}</span>}
-            {item.instructions && <span>{item.instructions}</span>}
+            {text(item, "label") && <strong>{text(item, "label")}</strong>}
+            {text(item, "recipient") && <span>{t("paymentDetails.recipient")}: {text(item, "recipient")}</span>}
+            {text(item, "bank") && <span>{t("paymentDetails.bank")}: {text(item, "bank")}</span>}
+            {text(item, "card_number") && <span>{t("paymentDetails.cardNumber")}: {text(item, "card_number")}</span>}
+            {text(item, "iban") && <span>{t("paymentDetails.iban")}: {text(item, "iban")}</span>}
+            {/^https?:\/\//i.test(link) && (
+              <a className="text-link" href={link} target="_blank" rel="noreferrer">{t("paymentDetails.openLink")}</a>
+            )}
+            {purpose && <span>{t("paymentDetails.purpose")}: {purpose}</span>}
           </div>
         );
       })}
@@ -1593,7 +1601,7 @@ function PaymentsModule({
   const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const monthlyMap = new Map<string, { id: string; name: string; currency: string; total: number }>();
   for (const record of records) {
-    if (String(record.status ?? "") !== "confirmed") continue;
+    if (String(record.status ?? "") !== "confirmed" || record.record_type !== "payment") continue;
     const created = String(record.created_at ?? "");
     if (!created.startsWith(month)) continue;
     const st = record.students as { id?: string; full_name?: string } | null | undefined;
@@ -1607,84 +1615,112 @@ function PaymentsModule({
   const monthlyGroups = [...monthlyMap.values()].sort((a, b) => b.total - a.total);
   const monthlyTotals = [...new Set(monthlyGroups.map((g) => g.currency))].map((cur) => formatCurrency(locale, monthlyGroups.filter((g) => g.currency === cur).reduce((sum, g) => sum + g.total, 0), cur)).join(" · ");
   return (
-    <div className="module-layout">
-      <section className="panel module-main">
-        <div className="panel-heading"><div><h2>{t("payments.history")}</h2><p>{t("payments.help")}</p></div></div>
-        {balances.length > 0 && (
-          <div className="availability-list payment-balance">
-            <strong>{t("payments.balanceTitle")}</strong>
-            {balances.map((balance) => (
-              <span key={balance.student_id}>
-                {role === "tutor" ? <Link href={`/dashboard/students/${balance.student_id}`}>{balance.full_name || t("common.student")}</Link> : (balance.full_name || t("common.student"))} · {t("payments.pricePerLesson")}: {balance.lesson_price != null ? formatCurrency(locale, balance.lesson_price, balance.currency) : "—"} · {t("payments.paidLessons")}: {balance.paid_lessons ?? "—"} · {t("payments.usedLessons")}: {balance.used_lessons} · {t("payments.remainingLessons")}: <b>{balance.remaining ?? "—"}</b>
-                {role === "tutor" && <ActionButton label="payments.remind" action={sendPaymentReminderAction} data={{ student_id: balance.student_id }} secondary />}
-              </span>
-            ))}
-            {balances.some((balance) => balance.paid_lessons === null) && <small>{t("payments.noPrice")}</small>}
-          </div>
-        )}
-        {role !== "tutor" && balances[0] && (
-          <PayNow price={balances[0].lesson_price ?? null} currency={balances[0].currency} remaining={balances[0].remaining} />
-        )}
-        {role === "tutor" && (
+    <div className="module-layout finance-layout">
+      <div className="module-main finance-main">
         <section className="panel">
-          <div className="panel-heading">
-            <div><h2>{t("payments.monthlyIncome")}</h2></div>
-            <input type="month" aria-label={t("payments.monthlyIncome")} value={month} onChange={(event) => setMonth(event.target.value)} />
-          </div>
-          {monthlyGroups.length ? (
-            <>
-              <div className="record-list">
-                {monthlyGroups.map((group) => (
-                  <article className="rich-card" key={`${group.id}|${group.currency}`}>
-                    <div className="rich-card-main">
-                      <strong>{group.id ? <Link href={`/dashboard/students/${group.id}`}>{group.name}</Link> : group.name}</strong>
+          <div className="panel-heading"><div><h2>{t("payments.history")}</h2><p>{t("payments.help")}</p></div></div>
+          {balances.length > 0 ? (
+            <div className="finance-balances">
+              <h3 className="subsection-title">{t("payments.balanceTitle")}</h3>
+              <div className="finance-balance-grid">
+                {balances.map((balance) => (
+                  <article className="finance-balance-card" key={balance.student_id}>
+                    <div className="finance-balance-head">
+                      <strong>{role === "tutor" ? <Link href={`/dashboard/students/${balance.student_id}`}>{balance.full_name || t("common.student")}</Link> : (balance.full_name || t("common.student"))}</strong>
+                      <span className="pill">{t("payments.remainingLessons")}: {balance.remaining ?? "—"}</span>
                     </div>
-                    <span className="pill">{formatCurrency(locale, group.total, group.currency)}</span>
+                    <dl className="finance-balance-stats">
+                      <div><dt>{t("finance.balance")}</dt><dd>{formatCurrency(locale, Number(balance.paid_total ?? 0), balance.currency)}</dd></div>
+                      <div><dt>{t("payments.pricePerLesson")}</dt><dd>{balance.lesson_price != null ? formatCurrency(locale, balance.lesson_price, balance.currency) : "—"}</dd></div>
+                      <div><dt>{t("payments.paidLessons")}</dt><dd>{balance.paid_lessons ?? "—"}</dd></div>
+                      <div><dt>{t("payments.usedLessons")}</dt><dd>{balance.used_lessons}</dd></div>
+                    </dl>
+                    {role === "tutor" && (
+                      <div className="finance-balance-actions">
+                        <ActionButton label="payments.remind" action={sendPaymentReminderAction} data={{ student_id: balance.student_id }} secondary />
+                      </div>
+                    )}
                   </article>
                 ))}
               </div>
-              <p><strong>{t("payments.monthlyTotal")}:</strong> {monthlyTotals}</p>
-            </>
-          ) : (
-            <div className="empty-state"><strong>{t("payments.noRecords")}</strong></div>
+              {balances.some((balance) => balance.paid_lessons === null) && <small className="module-help">{t("payments.noPrice")}</small>}
+            </div>
+          ) : role === "tutor" ? (
+            <p className="module-help">{t("finance.noBalances")}</p>
+          ) : null}
+          {role !== "tutor" && balances[0] && (
+            <PayNow price={balances[0].lesson_price ?? null} currency={balances[0].currency} remaining={balances[0].remaining} />
           )}
+          <div className="finance-history">
+            {records.length ? <div className="record-list">
+              {records.map((payment) => {
+                const student = payment.students as { full_name?: string } | null;
+                const receiptUrl = typeof payment.receipt_url === "string" ? payment.receipt_url : "";
+                return (
+                  <article className="record-card" key={`${String(payment.record_type)}:${value(payment, "id")}`}>
+                    <PaymentIcon />
+                    <div className="record-main">
+                      <strong>{formatCurrency(locale, Number(value(payment, "amount")), value(payment, "currency") || "UAH")}</strong>
+                      <small>
+                        {role === "tutor" ? student?.full_name ?? t("common.student") : date(value(payment, "created_at"), false)}
+                        {value(payment, "description") ? ` · ${value(payment, "description")}` : ""}
+                        {payment.record_type === "confirmation" ? ` · ${t("payments.reportPayment")}` : ""}
+                      </small>
+                    </div>
+                    <StatusTag text={value(payment, "status")} />
+                    {receiptUrl && (
+                      <a className="secondary-button compact-button" href={receiptUrl} target="_blank" rel="noreferrer">{t("ledger.receipt")}</a>
+                    )}
+                    {role === "tutor" && payment.record_type === "payment" && value(payment, "status") === "confirmed" && (
+                      <RefundButton paymentId={value(payment, "id")} />
+                    )}
+                    {role === "tutor" && payment.record_type === "payment" && (
+                      <ActionButton label="common.delete" action={deletePaymentAction} data={{ id: value(payment, "id") }} confirmMessage="common.deleteConfirm" secondary />
+                    )}
+                    {role === "tutor" && payment.record_type === "confirmation" && value(payment, "status") === "pending" && (
+                      <div className="button-row">
+                        <ActionButton label="common.confirm" action={reviewPaymentConfirmationAction} data={{ id: value(payment, "id"), decision: "confirmed" }} />
+                        <ActionButton label="common.reject" action={reviewPaymentConfirmationAction} data={{ id: value(payment, "id"), decision: "rejected" }} secondary />
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div> : <EmptyState title="payments.empty" description="payments.emptyHint" />}
+          </div>
         </section>
-      )}
-      {records.length ? <div className="record-list">
-          {records.map((payment) => {
-            const student = payment.students as { full_name?: string } | null;
-            return (
-              <article className="record-card" key={value(payment, "id")}>
-                <PaymentIcon />
-                <div className="record-main">
-                  <strong>{formatCurrency(locale, Number(value(payment, "amount")), value(payment, "currency") || "UAH")}</strong>
-                  <small>{role === "tutor" ? student?.full_name ?? t("common.student") : date(value(payment, "created_at"), false)} · {value(payment, "description")}</small>
+        {role === "tutor" && (
+          <section className="panel finance-income">
+            <div className="panel-heading">
+              <div><h2>{t("payments.monthlyIncome")}</h2></div>
+              <input type="month" aria-label={t("payments.monthlyIncome")} value={month} onChange={(event) => setMonth(event.target.value)} />
+            </div>
+            {monthlyGroups.length ? (
+              <>
+                <div className="record-list">
+                  {monthlyGroups.map((group) => (
+                    <article className="rich-card" key={`${group.id}|${group.currency}`}>
+                      <div className="rich-card-main">
+                        <strong>{group.id ? <Link href={`/dashboard/students/${group.id}`}>{group.name}</Link> : group.name}</strong>
+                      </div>
+                      <span className="pill">{formatCurrency(locale, group.total, group.currency)}</span>
+                    </article>
+                  ))}
                 </div>
-                <StatusTag text={value(payment, "status")} />
-                {payment.record_type === "confirmation" && typeof payment.receipt_url === "string" && payment.receipt_url && (
-                  <a className="secondary-button compact-button" href={payment.receipt_url} target="_blank" rel="noreferrer">{t("ledger.receipt")}</a>
-                )}
-                {role === "tutor" && value(payment, "record_type") === "payment" && value(payment, "status") === "confirmed" && (
-                  <RefundButton paymentId={value(payment, "id")} />
-                )}
-                {role === "tutor" && value(payment, "record_type") === "payment" && (
-                  <ActionButton label="common.delete" action={deletePaymentAction} data={{ id: value(payment, "id") }} confirmMessage="common.deleteConfirm" secondary />
-                )}
-                {role === "tutor" && value(payment, "status") === "pending" && payment.record_type === "confirmation" && (
-                  <div className="button-row">
-                    <ActionButton label="common.confirm" action={reviewPaymentConfirmationAction} data={{ id: value(payment, "id"), decision: "confirmed" }} />
-                    <ActionButton label="common.reject" action={reviewPaymentConfirmationAction} data={{ id: value(payment, "id"), decision: "rejected" }} secondary />
-                  </div>
-                )}
-              </article>
-            );
-          })}
-        </div> : <EmptyState title="payments.empty" description="payments.emptyHint" />}
-        {ledgerEnabled && (
-          <LedgerPanel role={role} entries={ledgerEntries} students={ledgerStudents} balances={balances} currency={ledgerCurrency} />
+                <p><strong>{t("payments.monthlyTotal")}:</strong> {monthlyTotals}</p>
+              </>
+            ) : (
+              <div className="empty-state"><strong>{t("payments.noRecords")}</strong></div>
+            )}
+          </section>
         )}
-      </section>
-      <section className="panel module-aside">
+        {ledgerEnabled && (
+          <section className="panel finance-ledger">
+            <LedgerPanel role={role} entries={ledgerEntries} students={ledgerStudents} balances={balances} currency={ledgerCurrency} />
+          </section>
+        )}
+      </div>
+      <section className="panel module-aside finance-aside">
         <h2>{t(role === "tutor" ? "payments.addPayment" : "payments.reportPayment")}</h2>
         {role === "tutor" ? (
           <DataForm action={createPaymentAction} students={students} buttonLabel="payments.savePayment" fields={[
@@ -1754,7 +1790,7 @@ function LibraryModule({
           {records.map((item) => {
             const student = item.students as { full_name?: string } | null;
             return (
-              <article className="record-card" key={value(item, "id")}>
+              <article className="record-card library-card" key={value(item, "id")}>
                 <LibraryItemIcon folder={value(item, "item_type") === "folder"} />
                 <div className="record-main">
                   <strong>{value(item, "title")}</strong>
@@ -2154,8 +2190,10 @@ function SettingsModule({
           { name: "label", label: "paymentDetails.label", required: true },
           { name: "recipient", label: "paymentDetails.recipient" },
           { name: "bank", label: "paymentDetails.bank" },
+          { name: "card_number", label: "paymentDetails.cardNumber" },
           { name: "iban", label: "paymentDetails.iban" },
-          { name: "instructions", label: "paymentDetails.instructions", type: "textarea" },
+          { name: "banka_link", label: "paymentDetails.bankaLink", placeholder: "https://send.monobank.ua/..." },
+          { name: "purpose", label: "paymentDetails.purpose", type: "textarea" },
         ]} />
       </section>
       <section className="panel">
