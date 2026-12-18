@@ -14,6 +14,7 @@ import { analyzeLessonTranscriptAction, checkHomeworkWithAIAction } from "@/app/
 import { GoogleCalendarSettings } from "@/components/google-calendar-settings";
 import PayNow from "@/components/pay-now";
 import TelegramPanel from "@/components/telegram-panel";
+import { LedgerPanel, RefundButton, type LedgerEntry } from "@/components/ledger-panel";
 import type { GoogleCalendarConnection } from "@/lib/google-calendar";
 import {
   addVocabularyAction,
@@ -464,6 +465,9 @@ export function ModulePage({
   googleConnection = null,
   googleStatus,
   paymentBalances = [],
+  ledgerEntries = [],
+  ledgerCurrency = "UAH",
+  ledgerEnabled = false,
   paymentTemplate = "",
   teacherProfile = null,
   inviteCode = "",
@@ -490,6 +494,9 @@ export function ModulePage({
   googleConnection?: GoogleCalendarConnection | null;
   googleStatus?: string;
   paymentBalances?: PaymentBalance[];
+  ledgerEntries?: LedgerEntry[];
+  ledgerCurrency?: string;
+  ledgerEnabled?: boolean;
   paymentTemplate?: string;
   teacherProfile?: Row | null;
   inviteCode?: string;
@@ -512,7 +519,7 @@ export function ModulePage({
       {section === "bookings" && <BookingsModule role={role} records={records} />}
       {section === "homework" && <HomeworkModule role={role} records={records} students={students} books={books} />}
       {section === "vocabulary" && <VocabularyModule role={role} records={records} students={students} />}
-      {section === "payments" && <PaymentsModule paymentDetails={paymentDetails} role={role} records={records} students={students} balances={paymentBalances} />}
+      {section === "payments" && <PaymentsModule paymentDetails={paymentDetails} role={role} records={records} students={students} balances={paymentBalances} ledgerEntries={ledgerEntries} ledgerCurrency={ledgerCurrency} ledgerEnabled={ledgerEnabled} />}
       {section === "library" && <LibraryModule role={role} records={records} students={students} />}
       {section === "reports" && <ReportsModule role={role} records={records} students={students} />}
       {section === "messages" && <MessagesModule records={records} students={students} role={role} conversations={conversationStudents} />}
@@ -1566,14 +1573,23 @@ function PaymentsModule({
   students,
   balances = [],
   paymentDetails = [],
+  ledgerEntries = [],
+  ledgerCurrency = "UAH",
+  ledgerEnabled = false,
 }: {
   role: WorkspaceRole;
   records: Row[];
   students: StudentOption[];
   balances?: PaymentBalance[];
   paymentDetails?: Row[];
+  ledgerEntries?: LedgerEntry[];
+  ledgerCurrency?: string;
+  ledgerEnabled?: boolean;
 }) {
   const { locale, t, date } = useLocalizedText();
+  const ledgerStudents = role === "tutor"
+    ? students
+    : students.filter((student) => student.id === balances[0]?.student_id);
   const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const monthlyMap = new Map<string, { id: string; name: string; currency: string; total: number }>();
   for (const record of records) {
@@ -1645,6 +1661,12 @@ function PaymentsModule({
                   <small>{role === "tutor" ? student?.full_name ?? t("common.student") : date(value(payment, "created_at"), false)} · {value(payment, "description")}</small>
                 </div>
                 <StatusTag text={value(payment, "status")} />
+                {payment.record_type === "confirmation" && typeof payment.receipt_url === "string" && payment.receipt_url && (
+                  <a className="secondary-button compact-button" href={payment.receipt_url} target="_blank" rel="noreferrer">{t("ledger.receipt")}</a>
+                )}
+                {role === "tutor" && value(payment, "record_type") === "payment" && value(payment, "status") === "confirmed" && (
+                  <RefundButton paymentId={value(payment, "id")} />
+                )}
                 {role === "tutor" && value(payment, "record_type") === "payment" && (
                   <ActionButton label="common.delete" action={deletePaymentAction} data={{ id: value(payment, "id") }} confirmMessage="common.deleteConfirm" secondary />
                 )}
@@ -1658,6 +1680,9 @@ function PaymentsModule({
             );
           })}
         </div> : <EmptyState title="payments.empty" description="payments.emptyHint" />}
+        {ledgerEnabled && (
+          <LedgerPanel role={role} entries={ledgerEntries} students={ledgerStudents} balances={balances} currency={ledgerCurrency} />
+        )}
       </section>
       <section className="panel module-aside">
         <h2>{t(role === "tutor" ? "payments.addPayment" : "payments.reportPayment")}</h2>
@@ -1672,6 +1697,7 @@ function PaymentsModule({
           <DataForm action={submitPaymentConfirmationAction} students={[]} buttonLabel="payments.submitConfirmation" fields={[
             { name: "amount", label: "field.amount", type: "number", min: 0.01, step: 0.01, required: true },
             { name: "details", label: "field.details", type: "textarea" },
+            { name: "receipt", label: "field.receipt", type: "file", accept: "image/jpeg,image/png,image/webp,application/pdf" },
           ]} />
         )}
         <PaymentDetailsList details={paymentDetails} />

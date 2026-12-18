@@ -3588,3 +3588,28 @@ html[data-theme="dark"] .timetable td.tt-unavail { background: #232230; }
   .classroom-head { flex-direction: column; }
   .pay-now { flex-direction: column; align-items: stretch; }
 }
+
+/* Payments ledger */
+.ledger-stack { display: grid; gap: 16px; margin-top: 16px; }
+.ledger-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; }
+.ledger-stat-card {
+  display: grid; gap: 4px; padding: 16px; border-radius: 16px;
+  background: var(--surface, #ffffff); border: 1px solid var(--border, rgba(15, 23, 42, 0.08));
+}
+.ledger-stat-card small { color: var(--muted, #64748b); font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; }
+.ledger-stat-card strong { font-size: 1.25rem; }
+.ledger-stat-card span { font-size: 0.82rem; color: var(--muted, #64748b); }
+.ledger-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.ledger-row .rich-card-main { display: grid; gap: 4px; min-width: 0; }
+.ledger-balance-pills { display: flex; gap: 8px; flex-wrap: wrap; }
+.ledger-balance-pills .pill-warning, .pill-warning { color: #b45309; background: rgba(245, 158, 11, 0.14); }
+.ledger-form { display: grid; gap: 12px; }
+.refund-inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%; margin-top: 8px; }
+.refund-inline input {
+  flex: 1 1 220px; min-height: 38px; padding: 8px 12px; border-radius: 10px;
+  border: 1px solid var(--border, rgba(15, 23, 42, 0.12)); background: transparent; color: inherit;
+}
+@media (max-width: 640px) {
+  .ledger-stats { grid-template-columns: 1fr; }
+  .refund-inline input { flex-basis: 100%; }
+}

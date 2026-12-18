@@ -1,6 +1,7 @@
 import { after } from "next/server";
 import { notFound, redirect } from "next/navigation";
 import { ModulePage, type ModuleKey } from "@/components/module-page";
+import type { LedgerEntry } from "@/components/ledger-panel";
 import { getGoogleCalendarConnection } from "@/lib/google-calendar";
 import { getWorkspaceContext } from "@/lib/workspace";
 import { normalizeCurrency } from "@/lib/currency";
@@ -97,6 +98,9 @@ export default async function DashboardSectionPage({
   let records: DataRow[] = [];
   let paymentBalances: { student_id: string; full_name: string; paid_lessons: number | null; used_lessons: number; remaining: number | null; currency: string; lesson_price: number | null; paid_total: number; money_remainder: number }[] = [];
   let paymentDetails: DataRow[] = [];
+  let ledgerEntries: LedgerEntry[] = [];
+  let ledgerCurrency = "UAH";
+  let ledgerEnabled = false;
   let books: DataRow[] = [];
   let conversationStudents: DataRow[] = [];
   let studentLessonsPerWeek: number | null = null;
@@ -431,7 +435,7 @@ export default async function DashboardSectionPage({
           .order("created_at", { ascending: false })
           .limit(100),
         supabase.from("payment_confirmations")
-          .select("id, student_id, amount, status, details, created_at, students(id, full_name)")
+          .select("*, students(id, full_name)")
           .eq("workspace_id", workspaceId)
           .order("created_at", { ascending: false })
           .limit(100),
@@ -441,7 +445,7 @@ export default async function DashboardSectionPage({
         ...(payments.data ?? []).map((payment) => ({ ...payment, record_type: "payment" })),
         ...(confirmations.data ?? []).map((confirmation) => ({
           ...confirmation,
-          currency: normalizeCurrency(undefined),
+          currency: normalizeCurrency((confirmation as DataRow).currency),
           description: confirmation.details,
           record_type: "confirmation",
         })),
@@ -454,7 +458,7 @@ export default async function DashboardSectionPage({
           .eq("student_id", studentId)
           .order("created_at", { ascending: false }),
         supabase.from("payment_confirmations")
-          .select("id, student_id, amount, status, details, created_at, students(id, full_name)")
+          .select("*, students(id, full_name)")
           .eq("workspace_id", workspaceId)
           .eq("student_id", studentId)
           .order("created_at", { ascending: false }),
@@ -464,7 +468,7 @@ export default async function DashboardSectionPage({
         ...(payments.data ?? []).map((payment) => ({ ...payment, record_type: "payment" })),
         ...(confirmations.data ?? []).map((confirmation) => ({
           ...confirmation,
-          currency: normalizeCurrency(undefined),
+          currency: normalizeCurrency((confirmation as DataRow).currency),
           description: confirmation.details,
           record_type: "confirmation",
         })),
@@ -527,6 +531,41 @@ export default async function DashboardSectionPage({
         money_remainder: moneyRemainder,
       };
     });
+    ledgerCurrency = currency;
+    let ledgerQuery = supabase.from("ledger_entries")
+      .select("id, student_id, kind, amount, currency, description, lesson_id, payment_id, created_at, students(full_name)")
+      .eq("workspace_id", workspaceId)
+      .order("created_at", { ascending: false })
+      .limit(500);
+    if (!tutor) {
+      ledgerQuery = ledgerQuery.eq("student_id", studentId ?? "");
+    }
+    const ledgerResult = await ledgerQuery;
+    if (ledgerResult.error) {
+      if (!/ledger_entries|does not exist|schema cache|Could not find/i.test(ledgerResult.error.message)) {
+        raise(ledgerResult.error);
+      }
+    } else {
+      ledgerEnabled = true;
+      ledgerEntries = (ledgerResult.data ?? []).map((row) => {
+        const rel = row.students as { full_name?: string } | null;
+        return { ...(row as unknown as LedgerEntry), student_name: rel?.full_name ?? "" };
+      });
+    }
+    const receiptPaths = records
+      .filter((r) => r.record_type === "confirmation" && typeof r.receipt_path === "string" && r.receipt_path)
+      .map((r) => String(r.receipt_path));
+    if (receiptPaths.length > 0) {
+      const signed = await Promise.all(
+        receiptPaths.map((path) => supabase.storage.from("payment-receipts").createSignedUrl(path, 3600)),
+      );
+      let index = 0;
+      records = records.map((r) => {
+        if (r.record_type !== "confirmation" || !r.receipt_path) return r;
+        const url = signed[index++]?.data?.signedUrl;
+        return url ? { ...r, receipt_url: url } : r;
+      });
+    }
   }
 
   if (section === "library") {
@@ -682,6 +721,9 @@ export default async function DashboardSectionPage({
       telegram={telegram}
       googleStatus={calendar}
       paymentBalances={paymentBalances}
+      ledgerEntries={ledgerEntries}
+      ledgerCurrency={ledgerCurrency}
+      ledgerEnabled={ledgerEnabled}
       paymentTemplate={paymentTemplate}
       teacherProfile={teacherProfile}
       inviteCode={inviteCode}

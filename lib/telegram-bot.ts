@@ -67,6 +67,51 @@ async function handleCallback(admin: AdminClient, update: TelegramUpdate) {
     await answer("Unsupported request.");
     return;
   }
+  if (query.data.startsWith("pay:")) {
+    const parts = query.data.split(":");
+    const decision = parts[1] === "confirm" ? "confirmed" : parts[1] === "reject" ? "rejected" : "";
+    const confirmationId = parts[2] ?? "";
+    if (!decision || !confirmationId) {
+      await answer("Unsupported action.");
+      return;
+    }
+    const payLink = await findLinkByChat(admin, chatId);
+    if (!payLink) {
+      await answer("This chat is not linked to an English Space account.");
+      return;
+    }
+    const { data: confirmation } = await admin.from("payment_confirmations")
+      .select("id, workspace_id, status, amount, details, students(full_name)")
+      .eq("id", confirmationId).eq("workspace_id", payLink.workspace_id).maybeSingle();
+    if (!confirmation) {
+      await answer("Payment confirmation not found.");
+      return;
+    }
+    if (confirmation.status !== "pending") {
+      await answer("This payment has already been processed.");
+      if (messageId) await telegramApi("editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+      return;
+    }
+    const { error: payError } = await admin.rpc("server_review_payment_confirmation", {
+      target_confirmation: confirmationId,
+      decision,
+      actor: payLink.user_id,
+    });
+    if (payError) {
+      await answer(`Could not process: ${payError.message.slice(0, 120)}`);
+      return;
+    }
+    const payStudent = confirmation.students as unknown as { full_name?: string } | null;
+    await answer(decision === "confirmed" ? "Confirmed" : "Rejected");
+    await sendTelegramMessage(
+      chatId,
+      decision === "confirmed"
+        ? `Payment confirmed: ${payStudent?.full_name ?? "student"}, ${Number(confirmation.amount).toFixed(2)}. The student's balance has been updated.`
+        : `Payment rejected: ${payStudent?.full_name ?? "student"}, ${Number(confirmation.amount).toFixed(2)}.`,
+    );
+    if (messageId) await telegramApi("editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } });
+    return;
+  }
   if (!query.data.startsWith("bk:")) {
     await answer("Unsupported action.");
     return;

@@ -911,21 +911,80 @@ export async function submitPaymentConfirmationAction(data: FormData): Promise<A
       throw new Error("Подтвердить оплату может только ученик.");
     }
     const { data: student, error: studentError } = await current.supabase.from("students")
-      .select("id").eq("auth_user_id", current.user.id).maybeSingle();
+      .select("id, full_name").eq("auth_user_id", current.user.id).maybeSingle();
     if (studentError) {
       throw studentError;
     }
     if (!student) {
       throw new Error("Профиль ученика не найден.");
     }
-    const { error } = await current.supabase.from("payment_confirmations").insert({
+    const amount = positiveNumber(data, "amount", "Сумма");
+    if (amount > 1000000) {
+      throw new Error("Сумма слишком большая.");
+    }
+    const details = optionalText(data, "details", 1000);
+    const receipt = data.get("receipt");
+    let receiptPath = "";
+    if (receipt instanceof File && receipt.size > 0) {
+      const allowed = ["image/jpeg", "image/png", "image/webp", "application/pdf"];
+      if (!allowed.includes(receipt.type)) {
+        throw new Error("Квитанция должна быть изображением JPG/PNG/WEBP или PDF.");
+      }
+      if (receipt.size > 10 * 1024 * 1024) {
+        throw new Error("Файл квитанции не должен превышать 10 МБ.");
+      }
+      const extension = receipt.type === "application/pdf" ? "pdf" : receipt.type === "image/png" ? "png" : receipt.type === "image/webp" ? "webp" : "jpg";
+      receiptPath = `${current.workspaceId}/${student.id}/${randomUUID()}.${extension}`;
+      const { error: uploadError } = await current.supabase.storage
+        .from("payment-receipts")
+        .upload(receiptPath, receipt, { contentType: receipt.type, upsert: false });
+      if (uploadError) {
+        if (/bucket|policy|not found/i.test(uploadError.message)) {
+          throw new Error("Хранилище квитанций ещё не настроено. Примените миграцию 014 в Supabase или отправьте платёж без файла.");
+        }
+        throw new Error(`Не удалось загрузить квитанцию: ${uploadError.message}`);
+      }
+    }
+    const { data: settings } = await current.supabase.from("workspace_settings")
+      .select("currency").eq("workspace_id", current.workspaceId).maybeSingle();
+    const currency = normalizeCurrency(settings?.currency, "UAH");
+    const basePayload = {
       workspace_id: current.workspaceId,
       student_id: student.id,
-      amount: positiveNumber(data, "amount", "Сумма"),
-      details: optionalText(data, "details", 1000),
-    });
+      amount,
+      details,
+    };
+    let { data: inserted, error } = await current.supabase.from("payment_confirmations").insert({
+      ...basePayload,
+      currency,
+      receipt_path: receiptPath,
+    }).select("id").maybeSingle();
+    // Deployments before migration 014 still work with the legacy columns.
+    if (error && /currency|receipt_path|column/i.test(error.message) && !receiptPath) {
+      const retry = await current.supabase.from("payment_confirmations").insert(basePayload).select("id").maybeSingle();
+      inserted = retry.data;
+      error = retry.error;
+    }
     if (error) {
+      if (receiptPath) {
+        await current.supabase.storage.from("payment-receipts").remove([receiptPath]).catch(() => undefined);
+      }
       throw error;
+    }
+    if (inserted?.id) {
+      const url = `${siteUrl()}/dashboard/payments`;
+      const keyboard: TelegramKeyboard = [
+        [
+          { text: "Confirm payment", callback_data: `pay:confirm:${inserted.id}` },
+          { text: "Reject", callback_data: `pay:reject:${inserted.id}` },
+        ],
+        [{ text: "Open payments", url }],
+      ];
+      await notifyTutorTelegram(
+        current.workspaceId,
+        `New payment confirmation: ${student.full_name ?? "Student"} reported ${amount.toFixed(2)} ${currency}${details ? ` — ${details}` : ""}${receiptPath ? " (receipt attached)" : ""}.`,
+        keyboard,
+      ).catch(() => undefined);
     }
     revalidatePath("/dashboard/payments");
     return { ok: true, message: "Информация об оплате отправлена преподавателю." };
@@ -950,6 +1009,7 @@ export async function reviewPaymentConfirmationAction(data: FormData): Promise<A
     }
     revalidatePath("/dashboard/payments");
     revalidatePath("/dashboard");
+    revalidatePath("/dashboard/students");
     return { ok: true, message: decision === "confirmed" ? "Оплата подтверждена." : "Оплата отклонена." };
   });
 }
@@ -1713,7 +1773,73 @@ export async function deletePaymentAction(data: FormData): Promise<ActionResult>
     if (!deletedRows || deletedRows.length === 0) { throw new Error("Платёж не найден или нет прав на его удаление."); }
     revalidatePath("/dashboard/payments");
     revalidatePath("/dashboard/students");
+    revalidatePath("/dashboard");
     return { ok: true, message: "Платёж удалён, баланс ученика пересчитан." };
+  });
+}
+
+function ledgerUpgradeHint(error: { code?: string; message?: string }) {
+  return error.code === "PGRST202" || /Could not find the function|does not exist/i.test(error.message ?? "");
+}
+
+export async function refundPaymentAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const paymentId = text(data, "payment_id", "Платёж", 80);
+    const reason = text(data, "reason", "Причина возврата", 500);
+    const { data: result, error } = await current.supabase.rpc("server_refund_payment", {
+      target_payment: paymentId,
+      reason,
+    });
+    if (error) {
+      if (ledgerUpgradeHint(error)) {
+        throw new Error("Модуль балансов ещё не применён в базе данных: выполните миграцию 014 в Supabase.");
+      }
+      throw error;
+    }
+    revalidatePath("/dashboard/payments");
+    revalidatePath("/dashboard/students");
+    revalidatePath("/dashboard");
+    return {
+      ok: true,
+      message: result === "already_refunded"
+        ? "Возврат по этому платежу уже был записан."
+        : "Возврат записан, баланс ученика обновлён.",
+    };
+  });
+}
+
+export async function addLedgerAdjustmentAction(data: FormData): Promise<ActionResult> {
+  return run(async () => {
+    const current = await context();
+    requireTutor(current.role);
+    const studentId = text(data, "student_id", "Ученик", 80);
+    const amount = Number(data.get("amount"));
+    if (!Number.isFinite(amount) || amount === 0) {
+      throw new Error("Сумма корректировки должна быть ненулевой.");
+    }
+    if (Math.abs(amount) > 1000000) {
+      throw new Error("Сумма корректировки слишком большая.");
+    }
+    const currency = normalizeCurrency(text(data, "currency", "Валюта", 3));
+    const note = text(data, "reason", "Комментарий", 500);
+    const { error } = await current.supabase.rpc("server_add_ledger_adjustment", {
+      target_student: studentId,
+      delta_amount: Math.round(amount * 100) / 100,
+      target_currency: currency,
+      note,
+    });
+    if (error) {
+      if (ledgerUpgradeHint(error)) {
+        throw new Error("Модуль балансов ещё не применён в базе данных: выполните миграцию 014 в Supabase.");
+      }
+      throw error;
+    }
+    revalidatePath("/dashboard/payments");
+    revalidatePath("/dashboard/students");
+    revalidatePath("/dashboard");
+    return { ok: true, message: "Корректировка записана в историю баланса." };
   });
 }
 
